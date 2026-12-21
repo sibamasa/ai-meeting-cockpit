@@ -1659,7 +1659,7 @@ class FaultBoundaryTests(unittest.TestCase):
 
     def test_p2_3_join_requests_are_room_scoped_id_checked_and_expirable(self) -> None:
         """P2-3: Pending join requests are per-room, verified by join_request_id, expire on TTL, and never block other rooms."""
-        rt = self._make_runtime(start_workers=False, join_request_ttl_sec=10.0)
+        rt = self._make_runtime(start_workers=False, ui_lease_sec=None, join_request_ttl_sec=10.0)
 
         # 1. Room-a requests join and Sidecar claims it (in-flight).
         req_a = rt.request_join_neon(room_id="room-a", room_name="案件A", now_mono=100.0)
