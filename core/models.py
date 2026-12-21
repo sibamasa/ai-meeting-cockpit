@@ -6,6 +6,8 @@ from enum import StrEnum
 import re
 from uuid import uuid4
 
+from .deliberation import ensure_deliberation_defaults, make_empty_deliberation_state
+
 
 AGENTS = ("neon", "codex")
 ROOM_ID_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$")
@@ -122,6 +124,11 @@ class DispatchJob(VersionedRecord):
     had_delivery_unknown: bool = False
     host_accepted_at: str | None = None
     model_started_at: str | None = None
+    delivered_trigger_ids: list[str] = field(default_factory=list)
+    delivered_triggers: list[dict] = field(default_factory=list)
+    delivered_deliberation_context: dict | None = None
+    input_event_id: str | None = None
+    submitted_actor: str = "owner"
     metadata: dict = field(default_factory=dict)
 
 
@@ -155,6 +162,8 @@ class ReviewRecord(VersionedRecord):
     attempt_id: str | None = None
     reserved_effort: str | None = None
     reserved_is_high_effort: bool = False
+    claimed_brake_generation: int = 0
+    cancelled_by_silence_brake: bool = False
     status: str = ReviewStatus.QUEUED
     execution_state: str = ExecutionState.QUEUED
     created_at: str = field(default_factory=timestamp)
@@ -278,6 +287,7 @@ def make_room_bundle(
         "snapshots": [],
         "audit_events": [],
         "board": {"room_id": room_id, "board_revision": 0, "items": [], "adoption_records": []},
+        "deliberation": make_empty_deliberation_state(),
     }
 
 
@@ -372,6 +382,7 @@ def ensure_state_defaults(state: dict) -> dict:
                     slot["retired_ids"] = []
         room.setdefault("ui_disconnected_hold", False)
         room.setdefault("ui_hold_reason", None)
+        ensure_deliberation_defaults(bundle)
 
     join_requests = state.setdefault("join_requests", {})
     if not isinstance(join_requests, dict):

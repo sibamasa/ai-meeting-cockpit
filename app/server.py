@@ -26,6 +26,7 @@ if str(REPO_ROOT) not in sys.path:
 
 from app.live_adapters import ALLOWED_CODEX_EFFORTS, CodexAdapter, read_codex_config_defaults
 from core.controller import ContextValve, MeetingController
+from core.deliberation import DeterministicMetaObserver, MetaObserverProtocol
 from core.lock import SingleInstanceLock
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -44,6 +45,12 @@ ALLOWED_UPLOAD_MIMES = {
 }
 UPLOAD_NAME_RE = re.compile(r"^[a-zA-Z0-9_-]+\.(png|jpg|webp|gif)$")
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024
+MAX_JSON_BODY_BYTES = 256 * 1024
+MAX_UPLOAD_JSON_BODY_BYTES = 15 * 1024 * 1024
+
+
+class _PayloadTooLargeError(Exception):
+    """Raised before reading an oversized HTTP JSON request body (P2-5)."""
 
 NEON_MODEL_OPTIONS = [
     {"id": "gemini-4-neon", "label": "Gemini 4 Neon（推奨）", "supports_effort": True},
@@ -116,6 +123,7 @@ class CockpitRuntime:
         join_request_ttl_sec: float = DEFAULT_JOIN_REQUEST_TTL_SEC,
         dispatch_ack_timeout_sec: float = DEFAULT_DISPATCH_ACK_TIMEOUT_SEC,
         owner_bootstrap_token: str | None = None,
+        meta_observer: MetaObserverProtocol | None = None,
     ) -> None:
         self.store_path = Path(store_path).resolve()
         self.bridge_state_path = Path(bridge_state_path).resolve()
@@ -147,6 +155,7 @@ class CockpitRuntime:
 
         try:
             self.controller = MeetingController(store_path=self.store_path)
+            self._meta_observer: MetaObserverProtocol = meta_observer or DeterministicMetaObserver()
             self.snapshots_dir = self.bridge_state_path.parent / "snapshots"
             self._lock = threading.RLock()
             self._shutdown = threading.Event()
@@ -424,6 +433,71 @@ class CockpitRuntime:
             self._save_bridge_meta()
             return {"ok": True, "bridge": self.get_bridge_status()}
 
+    def set_meta_observer(self, observer: MetaObserverProtocol) -> dict[str, str]:
+        """Swap the independent self-observation organ (e.g., local stdlib or future external GPU observer)."""
+        if not isinstance(observer, MetaObserverProtocol):
+            raise TypeError("observer must implement MetaObserverProtocol")
+        with self._lock:
+            self._meta_observer = observer
+            return self.get_meta_observer_info()
+
+    def get_meta_observer_info(self) -> dict[str, Any]:
+        with self._lock:
+            obs = self._meta_observer
+            return {
+                "observer_id": str(getattr(obs, "observer_id", "unknown")),
+                "observer_kind": str(getattr(obs, "observer_kind", "unknown")),
+                "advisory_only": True,
+            }
+
+    def get_room_deliberation(
+        self,
+        room_id: str,
+        *,
+        now_utc: str | None = None,
+        is_simulated: bool | None = None,
+    ) -> dict[str, Any]:
+        with self._lock:
+            obs = self._meta_observer
+        return self.controller.get_deliberation_view(
+            room_id,
+            observer=obs,
+            now_utc=now_utc,
+            is_simulated=is_simulated,
+        )
+
+    def apply_owner_signal_with_gate(
+        self,
+        room_id: str,
+        *,
+        signal_kind: str,
+        note: str = "",
+        target_event_id: str | None = None,
+        actor: str = "owner",
+        actor_verification: str = "direct_controller",
+    ) -> dict[str, Any]:
+        """Serialize silence_brake commit with ProcessRegistry._gate so unspawned reviews observe brake before Popen (P1-5)."""
+        clean_kind = (signal_kind if isinstance(signal_kind, str) else "").strip().lower()
+        if clean_kind == "silence_brake":
+            return self.codex.processes.run_under_gate(
+                lambda: self.controller.record_owner_signal(
+                    room_id=room_id,
+                    signal_kind=signal_kind,
+                    note=note,
+                    target_event_id=target_event_id,
+                    actor=actor,
+                    actor_verification=actor_verification,
+                )
+            )
+        return self.controller.record_owner_signal(
+            room_id=room_id,
+            signal_kind=signal_kind,
+            note=note,
+            target_event_id=target_event_id,
+            actor=actor,
+            actor_verification=actor_verification,
+        )
+
     def get_bridge_status(self) -> dict[str, Any]:
         with self._lock:
             self.controller.prune_expired_join_requests()
@@ -467,6 +541,7 @@ class CockpitRuntime:
                 },
                 "disable_adopt": self.disable_adopt,
                 "ui_lease_sec": self.ui_lease_sec,
+                "meta_observer": self.get_meta_observer_info(),
                 "model_catalog": {
                     "neon_models": NEON_MODEL_OPTIONS,
                     "neon_efforts": NEON_EFFORT_OPTIONS,
@@ -853,12 +928,16 @@ class CockpitRuntime:
                     ),
                     None,
                 )
-                # Inner Variable Valve (Spec §3.0): Context selection cleanly separated from outer hard locks.
+                # Inner Variable Valve (Spec §3.0 / v1.2): Context selection cleanly separated from outer hard locks.
                 recent_turns, recent_reviews = ContextValve.select_neon_context(
                     room_state,
                     room_epoch=disp_epoch,
                     is_simulated=disp_is_sim,
                 )
+                # P1-1 / Round 8 P2-4: Use ONLY frozen dispatch-time deliberation context (legacy dispatches without
+                # frozen context stay empty so post-dispatch FACTs never diverge from `delivered_triggers=None`).
+                frozen_delib = persisted_disp.get("delivered_deliberation_context")
+                deliberation_context = frozen_delib if isinstance(frozen_delib, dict) else {}
                 self._claimed_by_sidecar.add(did)
                 room_conv_id = self.get_active_neon_conversation(rid)
                 cur_gen = self.controller.get_session_generation(rid, "neon")
@@ -879,6 +958,8 @@ class CockpitRuntime:
                         "board_items": room_state["board"].get("items", []),
                         "recent_turns": recent_turns,
                         "recent_reviews": recent_reviews,
+                        "deliberation_context": deliberation_context,
+                        "submitted_actor": persisted_disp.get("submitted_actor", "local_user"),
                         "snapshot_text": snapshot["combined_text"] if snapshot else "",
                         "conversation_id": room_conv_id,
                         "neon_model": self._bridge_meta.get("neon_model") or DEFAULT_NEON_MODEL,
@@ -1123,6 +1204,11 @@ class CockpitRuntime:
                 room_epoch=review_epoch,
                 is_simulated=is_sim,
             )
+            review_delib_ctx = ContextValve.build_deliberation_context(
+                room_state,
+                room_epoch=review_epoch,
+                is_simulated=is_sim,
+            )
             room_thread_id = None if is_sim else self.get_active_codex_thread(room_id)
 
             self.controller.record_audit_event(
@@ -1139,6 +1225,11 @@ class CockpitRuntime:
                     "resume_thread_id": room_thread_id,
                 },
             )
+            source_dispatch = next(
+                (d for d in room_state["dispatches"] if artifact and d["dispatch_id"] == artifact.get("dispatch_id")),
+                None,
+            )
+            review_submitted_actor = str((source_dispatch or {}).get("submitted_actor", "local_user"))
             outcome = self.codex.run_auto_review(
                 request_id=request_id,
                 attempt_id=attempt_id,
@@ -1154,6 +1245,8 @@ class CockpitRuntime:
                 room_epoch=review_epoch,
                 thread_id=room_thread_id,
                 prior_snapshots=prior_snapshots,
+                deliberation_context=review_delib_ctx,
+                submitted_actor=review_submitted_actor,
                 is_simulated=is_sim,
                 effort_override=reserved_effort,
                 model_override=model_snap,
@@ -1322,6 +1415,8 @@ class CockpitRuntime:
             None,
         )
         cfg_snapshot = self.codex.current_config()
+        frozen_direct_delib = chosen.get("delivered_deliberation_context")
+        direct_delib_ctx = frozen_direct_delib if isinstance(frozen_direct_delib, dict) else {}
         res = self.codex.run_direct_turn(
             dispatch_id=did,
             attempt_id=attempt_id,
@@ -1335,6 +1430,8 @@ class CockpitRuntime:
             board_revision=chosen["board_revision"],
             room_epoch=job_epoch,
             is_simulated=bool(chosen.get("is_simulated")),
+            deliberation_context=direct_delib_ctx,
+            submitted_actor=str(chosen.get("submitted_actor", "local_user")),
             effort_override=cfg_snapshot.get("reasoning_effort", "medium"),
             model_override=cfg_snapshot.get("model", ""),
             can_start=lambda: self.controller.can_execute_dispatch(did, job_epoch),
@@ -1493,14 +1590,35 @@ def make_handler(runtime: CockpitRuntime) -> type[BaseHTTPRequestHandler]:
                 return False, "unauthenticated", detail
             return True, "owner", detail
 
-        def _read_json_body(self) -> dict[str, Any]:
-            length = int(self.headers.get("Content-Length", "0") or "0")
-            if length <= 0:
+        def _read_json_body(self, *, max_bytes: int = MAX_JSON_BODY_BYTES) -> dict[str, Any]:
+            raw_len = self.headers.get("Content-Length", "0") or "0"
+            try:
+                length = int(raw_len)
+            except ValueError as exc:
+                raise ValueError("invalid Content-Length") from exc
+            if length < 0:
+                raise ValueError("negative Content-Length")
+            if length > max_bytes:
+                raise _PayloadTooLargeError(f"request body exceeds {max_bytes} bytes")
+            if length == 0:
                 return {}
             raw = self.rfile.read(length).decode("utf-8")
             if not raw.strip():
                 return {}
-            return json.loads(raw)
+            parsed = json.loads(raw)
+            if not isinstance(parsed, dict):
+                raise ValueError("JSON body must be an object")
+            return parsed
+
+        @staticmethod
+        def _parse_mode_query(query: str) -> bool | None:
+            qs = urllib.parse.parse_qs(query, keep_blank_values=False)
+            raw_mode = (qs.get("mode", [""])[0] or "").strip().lower()
+            if raw_mode == "sim":
+                return True
+            if raw_mode == "live":
+                return False
+            return None
 
         def do_GET(self) -> None:
             if not runtime.begin_http_request():
@@ -1583,7 +1701,22 @@ def make_handler(runtime: CockpitRuntime) -> type[BaseHTTPRequestHandler]:
                                 runtime.touch_ui_heartbeat()
                             self._send_json(200, runtime.controller.get_room_state(room_id))
                             return
+                        if len(parts) == 4 and parts[3] == "deliberation":
+                            room_id = parts[2]
+                            ok_auth, _, _ = self._authenticate_owner()
+                            if ok_auth:
+                                runtime.touch_ui_heartbeat()
+                            mode_sim = self._parse_mode_query(parsed.query)
+                            self._send_json(200, runtime.get_room_deliberation(room_id, is_simulated=mode_sim))
+                            return
+                        if len(parts) == 4 and parts[3] == "handoff-anchor":
+                            room_id = parts[2]
+                            mode_sim = self._parse_mode_query(parsed.query)
+                            self._send_json(200, runtime.controller.get_handoff_anchor(room_id, is_simulated=mode_sim))
+                            return
                     self._send_json(404, {"error": "not_found", "path": path})
+                except _PayloadTooLargeError as exc:
+                    self._send_json(413, {"error": "payload_too_large", "detail": str(exc)})
                 except KeyError as exc:
                     self._send_json(404, {"error": "room_not_found", "detail": str(exc)})
                 except Exception as exc:
@@ -1599,7 +1732,8 @@ def make_handler(runtime: CockpitRuntime) -> type[BaseHTTPRequestHandler]:
                 parsed = urllib.parse.urlparse(self.path)
                 path = parsed.path
                 try:
-                    body = self._read_json_body()
+                    max_body = MAX_UPLOAD_JSON_BODY_BYTES if path == "/api/uploads" else MAX_JSON_BODY_BYTES
+                    body = self._read_json_body(max_bytes=max_body)
                     if path == "/api/rooms":
                         room = runtime.create_room(
                             name=str(body.get("name", "")),
@@ -1726,11 +1860,14 @@ def make_handler(runtime: CockpitRuntime) -> type[BaseHTTPRequestHandler]:
                                 target = str(body.get("target", "neon"))
                                 extra_text = body.get("extra_text")
                                 is_sim = bool(body.get("is_simulated", False))
+                                ok_auth, auth_actor, auth_detail = self._authenticate_owner()
                                 res = runtime.controller.commit_and_dispatch(
                                     room_id=room_id,
                                     target=target,
                                     extra_text=extra_text,
                                     is_simulated=is_sim,
+                                    actor="owner" if ok_auth else "local_user",
+                                    actor_verification=auth_detail if ok_auth else "local_loopback",
                                 )
                                 if res.get("ok") and res.get("dispatch"):
                                     runtime.register_session_dispatch(res["dispatch"])
@@ -1882,10 +2019,101 @@ def make_handler(runtime: CockpitRuntime) -> type[BaseHTTPRequestHandler]:
                                     lead_artifact_id=str(body["lead_artifact_id"]),
                                     reviewer_id="codex",
                                 )
-                                self._send_json(200, res)
+                                status_code = 409 if res.get("ok") is False else 200
+                                self._send_json(status_code, res)
+                                return
+                            if action == "reality-inject":
+                                # P1-4: FACT layer injections require verified Owner cookie + CSRF token.
+                                runtime.controller.get_room_state(room_id)
+                                ok_auth, actor, auth_detail = self._authenticate_owner()
+                                if not ok_auth:
+                                    runtime.controller.record_audit_event(
+                                        room_id,
+                                        "reality_inject_blocked",
+                                        {
+                                            "reason": "owner_only",
+                                            "auth_reason": auth_detail,
+                                            "actor": actor,
+                                        },
+                                    )
+                                    self._send_json(403, {"ok": False, "reason": "owner_only", "auth_reason": auth_detail})
+                                    return
+                                res = runtime.controller.inject_reality(
+                                    room_id=room_id,
+                                    title=body.get("title"),
+                                    excerpt=body.get("excerpt"),
+                                    artifact_kind=body.get("artifact_kind", "primary_doc"),
+                                    source_ref=body.get("source_ref", ""),
+                                    actor=actor,
+                                    actor_verification=auth_detail,
+                                    metadata=body.get("metadata") if "metadata" in body else None,
+                                )
+                                if not res.get("ok") and res.get("reason") == "owner_only":
+                                    self._send_json(403, res)
+                                    return
+                                self._send_json(201 if res.get("ok") else 409, res)
+                                return
+                            if action == "signal":
+                                # P1-4 / P1-5: OWNER signals & silence_brake require verified Owner cookie + CSRF
+                                # and serialize silence_brake against ProcessRegistry launch gate.
+                                runtime.controller.get_room_state(room_id)
+                                ok_auth, actor, auth_detail = self._authenticate_owner()
+                                if not ok_auth:
+                                    raw_sk = body.get("signal_kind", "")
+                                    safe_sk = raw_sk[:64] if isinstance(raw_sk, str) else type(raw_sk).__name__
+                                    runtime.controller.record_audit_event(
+                                        room_id,
+                                        "owner_signal_blocked",
+                                        {
+                                            "reason": "owner_only",
+                                            "auth_reason": auth_detail,
+                                            "actor": actor,
+                                            "signal_kind": safe_sk,
+                                        },
+                                    )
+                                    self._send_json(403, {"ok": False, "reason": "owner_only", "auth_reason": auth_detail})
+                                    return
+                                res = runtime.apply_owner_signal_with_gate(
+                                    room_id=room_id,
+                                    signal_kind=body.get("signal_kind"),
+                                    note=body.get("note", ""),
+                                    target_event_id=body.get("target_event_id"),
+                                    actor=actor,
+                                    actor_verification=auth_detail,
+                                )
+                                if not res.get("ok") and res.get("reason") == "owner_only":
+                                    self._send_json(403, res)
+                                    return
+                                self._send_json(201 if res.get("ok") else 409, res)
+                                return
+                            if action == "silence-release":
+                                # Outer Hard Lock symmetry with /resume: releasing silence brake requires Owner cookie + CSRF.
+                                runtime.controller.get_room_state(room_id)
+                                ok_auth, actor, auth_detail = self._authenticate_owner()
+                                if not ok_auth:
+                                    runtime.controller.record_audit_event(
+                                        room_id,
+                                        "silence_brake_release_blocked",
+                                        {
+                                            "reason": "owner_only",
+                                            "auth_reason": auth_detail,
+                                            "actor": actor,
+                                        },
+                                    )
+                                    self._send_json(403, {"ok": False, "reason": "owner_only", "auth_reason": auth_detail})
+                                    return
+                                res = runtime.controller.release_silence_brake(
+                                    room_id=room_id,
+                                    reason=str(body.get("reason", "owner_released")),
+                                    actor=actor,
+                                    actor_verification=auth_detail,
+                                )
+                                self._send_json(200 if res.get("ok") else 403, res)
                                 return
 
                     self._send_json(404, {"error": "not_found", "path": path})
+                except _PayloadTooLargeError as exc:
+                    self._send_json(413, {"error": "payload_too_large", "detail": str(exc)})
                 except KeyError as exc:
                     self._send_json(404, {"error": "not_found", "detail": str(exc)})
                 except ValueError as exc:

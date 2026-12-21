@@ -26,11 +26,14 @@ This project follows an evidence-first staged roadmap. Each stage has explicit e
 
 **Goal**: Test whether keeping multiple provenance-backed candidates alive (instead of collapsing immediately into a single summary) improves joint human-AI reasoning under real premise shifts.
 
-### Stage B-1: Minimal Experiment UI & Controls
-- [ ] Gate 1 HTML preview → Owner review → Gate 2 implementation for:
+### Stage B-1: Core Deliberation Foundation (Implemented) & Minimal Experiment UI (Gate 1)
+- [x] **4-Layer Deliberation Timeline & Reality Injection (`core/deliberation.py`, `core/controller.py`, `app/server.py`)**: Separate `FACT` / `OWNER` / `AI_INTERP` / `ADOPTED`, quarantine AI verbal explanations as `UNVERIFIED_SELF_REPORT`, and support first-class `REALITY_INJECTION` events with SHA-256 provenance
+- [x] **Two-Phase Silence & Time-Axis Field**: Support `BRAKE_SILENCE` (Owner brake halting auto-review inertia without tainting warm sessions; Owner-authenticated release) vs `MATURATION_SILENCE`, plus deterministic time-decay and fragment resurfacing
+- [x] **Objective Trigger-Reflex & Pluggable Meta-Observer Port (`MetaObserverProtocol`)**: Zero-dependency `DeterministicMetaObserver` (`advisory_only=True`) computing `SURFACE_CURTAIN_RISK` vs `ESSENCE_LENS_SIGNAL` indicators and 4-layer `handoff_anchor` packages, with a clean port for future independent local meta-observer models
+- [ ] Gate 1 HTML preview → Owner review → Gate 2 implementation (`app/static/index.html`) for:
   - Creating dedicated experiment rooms (`experiment_mode=True`)
-  - Compact Owner direction signals (`explore` / `unease` / `align`)
-  - Post-hoc quality markers separated from control policy
+  - Compact Owner direction/brake signals (`explore` / `unease` / `align` / `silence_brake`) and one-action reality injection
+  - Quiet peripheral meta-observation cue with right-drawer 4-layer details and handoff anchor inspection
 
 ### Stage B-2: Single-Room Integrated Deliberation Loop
 - [ ] **Deterministic Diff Signals (`core/signals.py`)**: Non-LLM premise/condition change detection

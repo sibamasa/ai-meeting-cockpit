@@ -11,10 +11,50 @@ Architecture (Dual-Layer Separation — Spec §3.0):
     and rotates sessions on real transport/delivery uncertainty.
 """
 
+import copy
 from datetime import UTC, datetime, timedelta
+import inspect
+import json
 from pathlib import Path
 from uuid import uuid4
 
+from .deliberation import (
+    ALLOWED_OWNER_SIGNALS,
+    ALLOWED_REALITY_KINDS,
+    DELIVERED_EXCERPT_LIMIT,
+    DELIVERED_OBJECTION_LIMIT,
+    DELIVERED_SIGNAL_LIMIT,
+    MAX_REALITY_EXCERPT_BYTES,
+    MAX_REALITY_METADATA_BYTES,
+    MAX_REALITY_TITLE_CHARS,
+    MAX_SIGNAL_NOTE_CHARS,
+    MAX_SILENCE_REASON_CHARS,
+    MAX_SOURCE_REF_CHARS,
+    DeterministicMetaObserver,
+    InfoLayer,
+    MetaObserverProtocol,
+    NonverbalStance,
+    OwnerSignalKind,
+    ReflexKind,
+    SilencePhase,
+    TimelineEventType,
+    _fragment_mode_metrics,
+    append_timeline_event,
+    build_delivered_triggers_from_scoped,
+    build_handoff_anchor,
+    compute_decayed_activation,
+    compute_sha256,
+    ensure_deliberation_defaults,
+    event_in_scope,
+    find_latest_trigger_event,
+    fragment_in_scope,
+    make_self_report_optional,
+    normalize_iso_utc,
+    observe_ai_turn_reflex,
+    parse_iso_utc,
+    resolve_effective_simulation_mode,
+    sanitize_prior_scene_snapshot,
+)
 from .models import (
     AGENTS, RESULT_STATUSES, ROOM_ID_RE, Artifact, ConnectionState, ContextSnapshot, DispatchJob,
     ExecutionState, JoinRequest, ReviewRecord, ReviewStatus, ensure_state_defaults, initial_state,
@@ -470,18 +510,23 @@ class ContextValve:
                     return False
             return True
 
-        return [
-            r["scene_snapshot"]
-            for r in room_state["reviews"]
-            if r["request_id"] != exclude_request_id
-            and isinstance(r.get("scene_snapshot"), dict)
-            and bool(r.get("is_simulated")) == bool(is_simulated)
-            and r.get("accepted_into_current_view") is True
-            and not r.get("arrived_after_stop", False)
-            and not r.get("isolation_reasons")
-            and int(r.get("room_epoch", 0)) == int(room_epoch)
-            and _review_origin_is_clean(r)
-        ]
+        cleaned: list[dict] = []
+        for r in room_state["reviews"]:
+            if (
+                r["request_id"] != exclude_request_id
+                and isinstance(r.get("scene_snapshot"), dict)
+                and bool(r.get("is_simulated")) == bool(is_simulated)
+                and r.get("accepted_into_current_view") is True
+                and not r.get("arrived_after_stop", False)
+                and not r.get("isolation_reasons")
+                and int(r.get("room_epoch", 0)) == int(room_epoch)
+                and _review_origin_is_clean(r)
+            ):
+                # P1-2: Strip unverified AI self-reports (`self_stance` / `re_evaluation`) before prompt re-injection.
+                sanitized = sanitize_prior_scene_snapshot(r["scene_snapshot"])
+                if sanitized is not None:
+                    cleaned.append(sanitized)
+        return cleaned
 
     @classmethod
     def list_recallable_fragments(
@@ -542,6 +587,121 @@ class ContextValve:
                 "rationale": r.get("rationale", ""),
             })
         return fragments
+
+    @classmethod
+    def build_deliberation_context(
+        cls,
+        room_state: dict,
+        *,
+        room_epoch: int,
+        is_simulated: bool,
+        now_utc: str | None = None,
+        max_facts: int = 5,
+        max_signals: int = 5,
+        max_resurfaced: int = 4,
+    ) -> dict:
+        """Assemble a 4-layer separated deliberation slice for prompt assembly (Spec v1.2).
+
+        Hard boundaries:
+          - Never promotes AI `self_report_optional` into `facts` or `adopted_anchors`.
+          - Never leaks isolated, `delivery_unknown`, wrong-epoch, or cross-mode AI fragments.
+        """
+        delib = room_state.get("deliberation") or {}
+        all_events = list(delib.get("timeline_events") or [])
+        events = [
+            evt
+            for evt in all_events
+            if event_in_scope(evt, room_epoch=room_epoch, target_is_simulated=is_simulated)
+        ]
+        now_dt = parse_iso_utc(now_utc) or datetime.now(UTC)
+
+        facts = [
+            {
+                "event_id": evt["event_id"],
+                "timestamp": evt["timestamp"],
+                "artifact_kind": (evt.get("reality_meta") or {}).get("artifact_kind", "other"),
+                "title": (evt.get("reality_meta") or {}).get("title", ""),
+                "source_ref": (evt.get("reality_meta") or {}).get("source_ref", ""),
+                "content_sha256": (evt.get("reality_meta") or {}).get("content_sha256", ""),
+                "excerpt": evt.get("content", "")[:DELIVERED_EXCERPT_LIMIT],
+            }
+            for evt in events
+            if evt.get("layer") == InfoLayer.FACT and evt.get("event_type") == TimelineEventType.REALITY_INJECTION
+        ][-max_facts:]
+
+        owner_signals = [
+            {
+                "event_id": evt["event_id"],
+                "timestamp": evt["timestamp"],
+                "signal_kind": (evt.get("signal_meta") or {}).get("signal_kind"),
+                "note": evt.get("content", "")[:DELIVERED_SIGNAL_LIMIT],
+            }
+            for evt in events
+            if evt.get("layer") == InfoLayer.OWNER and evt.get("event_type") == TimelineEventType.OWNER_SIGNAL
+        ][-max_signals:]
+
+        recent_objections = [
+            {
+                "event_id": evt["event_id"],
+                "timestamp": evt["timestamp"],
+                "actor_id": evt.get("actor_id", "codex"),
+                "summary": evt.get("content", "")[:DELIVERED_OBJECTION_LIMIT],
+            }
+            for evt in events
+            if evt.get("event_type") == TimelineEventType.CROSS_AUDIT
+            and (evt.get("nonverbal") or {}).get("stance") == NonverbalStance.OBJECTION
+        ][-4:]
+
+        adopted_anchors = [
+            {
+                "item_id": item.get("item_id"),
+                "title": item.get("title", ""),
+                "content": item.get("content", "")[:300],
+                "board_revision": item.get("board_revision"),
+            }
+            for item in (room_state.get("board") or {}).get("items", [])
+        ]
+
+        resurfaced_fragments: list[dict] = []
+        for frag in delib.get("field_fragments") or []:
+            if not fragment_in_scope(frag, room_epoch=room_epoch, target_is_simulated=is_simulated):
+                continue
+            rc, base_act, base_ts = _fragment_mode_metrics(frag, target_is_simulated=is_simulated)
+            if rc <= 0:
+                continue
+            last_dt = parse_iso_utc(base_ts) or now_dt
+            elapsed = max(0.0, (now_dt - last_dt).total_seconds())
+            resurfaced_fragments.append({
+                "fragment_id": frag["fragment_id"],
+                "layer": frag["layer"],
+                "summary": frag.get("summary", ""),
+                "source_ref": frag.get("source_ref", ""),
+                "resurface_count": rc,
+                "current_activation": compute_decayed_activation(base_act, elapsed),
+            })
+        resurfaced_fragments.sort(
+            key=lambda item: (item["resurface_count"], item["current_activation"]),
+            reverse=True,
+        )
+
+        # Single-pass reuse of already-scoped `events` (Round 3 P2-5).
+        delivered_triggers = build_delivered_triggers_from_scoped(
+            events,
+            max_facts=max_facts,
+            max_signals=max_signals,
+        )
+        delivered_trigger_ids = [item["event_id"] for item in delivered_triggers]
+
+        return {
+            "facts": facts,
+            "owner_signals": owner_signals,
+            "recent_objections": recent_objections,
+            "adopted_anchors": adopted_anchors,
+            "resurfaced_fragments": resurfaced_fragments[:max_resurfaced],
+            "delivered_trigger_ids": delivered_trigger_ids,
+            "delivered_triggers": delivered_triggers,
+            "silence_brake_active": bool(delib.get("silence_brake_active", False)),
+        }
 
 
 def _settle_connection(state: dict, room: dict, agent_id: str, fallback: str) -> None:
@@ -648,6 +808,7 @@ class MeetingController:
                     len(room.get("delivery_unknown_lanes") or {}),
                     sum(d["status"] == "delivery_unknown" for d in _records(state, "dispatches", room_id)),
                 ),
+                silence_brake_active=bool((bundle.get("deliberation") or {}).get("silence_brake_active", False)),
             )
             summaries.append(summary)
         return sorted(summaries, key=lambda item: item["order_index"])
@@ -819,8 +980,16 @@ class MeetingController:
             ensure_state_defaults(state)
             return _add_memo(state["rooms"][room_id], text)
 
-    def commit_and_dispatch(self, room_id: str, target: str = "neon",
-                            extra_text: str | None = None, is_simulated: bool = False) -> dict:
+    def commit_and_dispatch(
+        self,
+        room_id: str,
+        target: str = "neon",
+        extra_text: str | None = None,
+        is_simulated: bool = False,
+        *,
+        actor: str = "owner",
+        actor_verification: str = "direct_controller",
+    ) -> dict:
         if target not in AGENTS:
             raise ValueError("unknown dispatch target")
         with self._store.transaction() as state:
@@ -853,6 +1022,13 @@ class MeetingController:
             _cancel_queued_reviews(state, room_id, tombstone=True)
             # Round4 P1-9: Supersede older queued direct_codex dispatches so stale work never blocks the queue.
             _isolate_stale_queued_direct_dispatches(state, room_id)
+            delib = ensure_deliberation_defaults(bundle)
+            # P1-1: Freeze exact deliberation context, trigger IDs, and rendered excerpts delivered to this dispatch.
+            delivered_ctx = ContextValve.build_deliberation_context(
+                bundle,
+                room_epoch=int(room["room_epoch"]),
+                is_simulated=bool(is_simulated),
+            )
             job = DispatchJob(
                 **version_of(snapshot),
                 target=target,
@@ -860,8 +1036,40 @@ class MeetingController:
                 kind="lead_turn" if target == "neon" else "direct_codex",
                 room_epoch=int(room["room_epoch"]),
                 input_cutoff_seq=int(room["active_context_revision"]),
+                delivered_trigger_ids=list(delivered_ctx.get("delivered_trigger_ids") or []),
+                delivered_triggers=list(delivered_ctx.get("delivered_triggers") or []),
+                delivered_deliberation_context=delivered_ctx,
+                submitted_actor=actor,
             ).to_dict()
             state["dispatches"][job["dispatch_id"]] = job
+            parent_evt = find_latest_trigger_event(
+                delib["timeline_events"],
+                allowed_types=(
+                    TimelineEventType.REALITY_INJECTION,
+                    TimelineEventType.CROSS_AUDIT,
+                    TimelineEventType.AI_TURN,
+                    TimelineEventType.OWNER_SIGNAL,
+                    TimelineEventType.HUMAN_INPUT,
+                ),
+                room_epoch=int(room["room_epoch"]),
+                is_simulated=bool(is_simulated),
+            )
+            human_evt = append_timeline_event(
+                bundle,
+                layer=InfoLayer.OWNER.value,
+                event_type=TimelineEventType.HUMAN_INPUT.value,
+                actor_id=actor,
+                content=snapshot["combined_text"],
+                stance=NonverbalStance.PROCEED.value,
+                parent_trigger_id=parent_evt["event_id"] if parent_evt else None,
+                source_record_id=job["dispatch_id"],
+                is_simulated=bool(is_simulated),
+                signal_meta={
+                    "actor": actor,
+                    "actor_verification": actor_verification,
+                },
+            )
+            job["input_event_id"] = human_evt["event_id"]
             _audit(bundle, "event_received", {
                 "dispatch_id": job["dispatch_id"],
                 "target": target,
@@ -1975,7 +2183,9 @@ class MeetingController:
         review = state["reviews"].get(request_id)
         if not review:
             return False
-        room = state["rooms"][review["room_id"]]["room"]
+        bundle = state["rooms"][review["room_id"]]
+        room = bundle["room"]
+        delib = ensure_deliberation_defaults(bundle)
         artifact = state["artifacts"].get(review.get("lead_artifact_id", ""))
         source_job = state["dispatches"].get(artifact["dispatch_id"]) if artifact else None
         return (
@@ -1983,6 +2193,9 @@ class MeetingController:
             and not room["stopped"]
             and not room["quota_halted"]
             and not room.get("ui_disconnected_hold")
+            and not delib.get("silence_brake_active")
+            # Round 3 New P1-1: A reservation claimed BEFORE a silence_brake MUST stay permanently blocked even after release!
+            and int(review.get("claimed_brake_generation", 0)) == int(delib.get("silence_brake_generation", 0))
             and review["reviewer_id"] not in (room.get("delivery_unknown_lanes") or {})
             and not review.get("stop_requested")
             and not review.get("cancel_tombstone")
@@ -2079,6 +2292,49 @@ class MeetingController:
             if speaker != job["target"]:
                 _settle_connection(state, room, speaker, "idle")
 
+            delib = ensure_deliberation_defaults(bundle)
+            latency_ms: int | None = None
+            start_dt = parse_iso_utc(job.get("model_started_at") or job.get("created_at"))
+            end_dt = parse_iso_utc(artifact.get("created_at"))
+            if start_dt is not None and end_dt is not None:
+                latency_ms = max(0, int((end_dt - start_dt).total_seconds() * 1000))
+
+            if accepted_view:
+                raw_delivered_triggers = job.get("delivered_triggers")
+                delivered_triggers = raw_delivered_triggers if isinstance(raw_delivered_triggers, list) else None
+                parent_trigger_id, reflex_obs = observe_ai_turn_reflex(
+                    timeline_events=delib["timeline_events"],
+                    actor_id=speaker,
+                    content=content,
+                    stance=NonverbalStance.PROCEED.value,
+                    room_epoch=int(artifact["room_epoch"]),
+                    is_simulated=bool(artifact["is_simulated"]),
+                    delivered_triggers=delivered_triggers,
+                    dispatch_input_event_id=job.get("input_event_id"),
+                )
+            else:
+                parent_trigger_id = None
+                reflex_obs = None
+
+            append_timeline_event(
+                bundle,
+                layer=InfoLayer.AI_INTERP.value,
+                event_type=TimelineEventType.AI_TURN.value,
+                actor_id=speaker,
+                content=content,
+                stance=NonverbalStance.PROCEED.value,
+                parent_trigger_id=parent_trigger_id,
+                source_record_id=artifact["artifact_id"],
+                is_simulated=bool(artifact["is_simulated"]),
+                accepted_into_current_view=accepted_view,
+                isolation_reasons=full_reasons,
+                latency_ms=latency_ms,
+                reflex_observation=reflex_obs,
+                room_epoch_override=int(artifact["room_epoch"]),
+                context_revision_override=int(artifact["context_revision"]),
+                board_revision_override=int(artifact["board_revision"]),
+            )
+
             audit_payload = {
                 "dispatch_id": dispatch_id,
                 "artifact_id": artifact["artifact_id"],
@@ -2109,16 +2365,45 @@ class MeetingController:
                               deduped=queued["deduped"])
             return result
 
-    def _enqueue(self, state: dict, artifact: dict, reviewer_id: str, *, allow_stale: bool = False) -> dict:
+    def _enqueue(
+        self,
+        state: dict,
+        artifact: dict,
+        reviewer_id: str,
+        *,
+        allow_stale: bool = False,
+        ignore_silence_brake: bool = False,
+        allow_retry_after_brake: bool = False,
+    ) -> dict:
         room_id = artifact["room_id"]
         bundle = state["rooms"][room_id]
         room = bundle["room"]
-        key = ":".join((room_id, str(artifact["context_revision"]), str(artifact["board_revision"]),
-                        artifact["artifact_id"], reviewer_id, self.policy_version))
+        delib = ensure_deliberation_defaults(bundle)
+        if not ignore_silence_brake and delib.get("silence_brake_active"):
+            _audit(bundle, "review_skipped_silence_brake", {
+                "artifact_id": artifact["artifact_id"],
+                "reviewer_id": reviewer_id,
+                "reason": delib.get("silence_brake_reason"),
+            })
+            return {"review": None, "created": False, "deduped": False}
+        base_key = ":".join((room_id, str(artifact["context_revision"]), str(artifact["board_revision"]),
+                             artifact["artifact_id"], reviewer_id, self.policy_version))
+        key = base_key
+        brake_cancelled_count = 0
         for review in _records(state, "reviews", room_id):
-            if review["dedupe_key"] == key:
-                _audit(bundle, "review_deduped", {"request_id": review["request_id"], "dedupe_key": key})
+            rkey = review["dedupe_key"]
+            if rkey == base_key or rkey.startswith(base_key + ":after_brake:"):
+                if (
+                    allow_retry_after_brake
+                    and review["status"] == ReviewStatus.CANCELLED
+                    and review.get("cancelled_by_silence_brake")
+                ):
+                    brake_cancelled_count += 1
+                    continue
+                _audit(bundle, "review_deduped", {"request_id": review["request_id"], "dedupe_key": rkey})
                 return {"review": with_staleness(review, room), "created": False, "deduped": True}
+        if allow_retry_after_brake and brake_cancelled_count > 0:
+            key = f"{base_key}:after_brake:{brake_cancelled_count}"
         job = state["dispatches"][artifact["dispatch_id"]]
         is_stale = with_staleness(artifact, room)["is_stale"]
         if (
@@ -2159,10 +2444,26 @@ class MeetingController:
                                     reviewer_id: str = "codex") -> dict:
         with self._store.transaction() as state:
             ensure_state_defaults(state)
+            bundle = state["rooms"][room_id]
+            delib = ensure_deliberation_defaults(bundle)
+            # P2-2: Reject manual review cleanly during active silence_brake so no orphaned or dedupe-poisoned queue forms.
+            if delib.get("silence_brake_active"):
+                _audit(bundle, "manual_review_blocked_silence_brake", {
+                    "lead_artifact_id": lead_artifact_id,
+                    "reviewer_id": reviewer_id,
+                    "reason": delib.get("silence_brake_reason"),
+                })
+                return {
+                    "ok": False,
+                    "reason": "silence_brake_active",
+                    "review": None,
+                    "created": False,
+                    "deduped": False,
+                }
             artifact = state["artifacts"][lead_artifact_id]
             if artifact["room_id"] != room_id:
                 raise ValueError("artifact belongs to another room")
-            return self._enqueue(state, artifact, reviewer_id)
+            return self._enqueue(state, artifact, reviewer_id, allow_retry_after_brake=True)
 
     def _claim_review_in_state(
         self,
@@ -2220,10 +2521,12 @@ class MeetingController:
                 continue
 
             # Temporary room-level holds skip this room without blocking other rooms.
+            delib = ensure_deliberation_defaults(bundle)
             if (
                 room["stopped"]
                 or room["quota_halted"]
                 or room.get("ui_disconnected_hold")
+                or delib.get("silence_brake_active")
                 or reviewer_id in (room.get("delivery_unknown_lanes") or {})
                 or (skip_rooms is not None and review["room_id"] in skip_rooms)
             ):
@@ -2277,6 +2580,7 @@ class MeetingController:
                     attempt_id=attempt_id,
                     reserved_effort=reasoning_effort,
                     reserved_is_high_effort=bool(is_high_effort),
+                    claimed_brake_generation=int(delib.get("silence_brake_generation", 0)),
                 )
                 room["connection_state"][reviewer_id] = "running"
                 _audit(bundle, "budget_reserved", {
@@ -2305,6 +2609,7 @@ class MeetingController:
                 execution_state=ExecutionState.RUNNING,
                 started_at=timestamp(),
                 attempt_id=attempt_id,
+                claimed_brake_generation=int(delib.get("silence_brake_generation", 0)),
             )
             room["connection_state"][reviewer_id] = "running"
             return {"outcome": "claimed", "review": with_staleness(review, room), "attempt_id": attempt_id}
@@ -2410,6 +2715,14 @@ class MeetingController:
             bundle = state["rooms"][review["room_id"]]
             room = bundle["room"]
             if review["status"] not in RESULT_STATUSES:
+                delib = ensure_deliberation_defaults(bundle)
+                was_brake_suppressed = (
+                    not delivery_unknown
+                    and (
+                        bool(delib.get("silence_brake_active"))
+                        or int(review.get("claimed_brake_generation", 0)) != int(delib.get("silence_brake_generation", 0))
+                    )
+                )
                 reasons = [reason]
                 if delivery_unknown and "delivery_unknown" not in reasons:
                     reasons.append("delivery_unknown")
@@ -2420,6 +2733,7 @@ class MeetingController:
                     ),
                     stop_requested=True,
                     cancel_tombstone=True,
+                    cancelled_by_silence_brake=bool(review.get("cancelled_by_silence_brake")) or was_brake_suppressed,
                     had_delivery_unknown=bool(review.get("had_delivery_unknown")) or bool(delivery_unknown),
                     arrived_after_stop=True,
                     accepted_into_current_view=False,
@@ -2522,6 +2836,89 @@ class MeetingController:
                     is_stale=stale_flag,
                 )
                 _settle_connection(state, room, review["reviewer_id"], "idle")
+                delib = ensure_deliberation_defaults(bundle)
+                lead_evt = next(
+                    (
+                        evt
+                        for evt in reversed(delib["timeline_events"])
+                        if evt.get("source_record_id") == review.get("lead_artifact_id")
+                    ),
+                    None,
+                )
+                if status == ReviewStatus.OBJECTION_RAISED:
+                    rev_stance = NonverbalStance.OBJECTION.value
+                    rev_silence_phase = SilencePhase.NONE.value
+                    rev_reflex_kind = ReflexKind.CROSS_OBJECTION.value
+                elif status == ReviewStatus.WATCH_SILENT:
+                    rev_stance = NonverbalStance.HOLD_SILENCE.value
+                    rev_silence_phase = SilencePhase.MATURATION_SILENCE.value
+                    rev_reflex_kind = ReflexKind.HELD_SILENCE.value
+                elif status == ReviewStatus.INSUFFICIENT_EVIDENCE:
+                    rev_stance = NonverbalStance.NEEDS_HUMAN.value
+                    rev_silence_phase = SilencePhase.NONE.value
+                    rev_reflex_kind = ReflexKind.HELD_SILENCE.value
+                elif status == ReviewStatus.FAILED:
+                    # P2-4: Failed audits MUST NOT be misclassified as PROCEEDED.
+                    rev_stance = NonverbalStance.NEEDS_HUMAN.value
+                    rev_silence_phase = SilencePhase.NONE.value
+                    rev_reflex_kind = ReflexKind.AUDIT_FAILED.value
+                else:
+                    rev_stance = NonverbalStance.PROCEED.value
+                    rev_silence_phase = SilencePhase.NONE.value
+                    rev_reflex_kind = ReflexKind.PROCEEDED.value
+
+                # Quarantine AI verbal self-explanation (`scene_snapshot.self_stance`) strictly as UNVERIFIED_SELF_REPORT.
+                self_report = None
+                if isinstance(scene_snapshot, dict):
+                    stance_obj = scene_snapshot.get("self_stance") if isinstance(scene_snapshot.get("self_stance"), dict) else {}
+                    reeval_obj = scene_snapshot.get("re_evaluation") if isinstance(scene_snapshot.get("re_evaluation"), dict) else {}
+                    self_report = make_self_report_optional(
+                        str(stance_obj.get("why_silent_or_speak") or ""),
+                        extra={
+                            "private_concern": stance_obj.get("private_concern"),
+                            "trigger_hint": stance_obj.get("trigger_hint"),
+                            "re_evaluation": reeval_obj or None,
+                        },
+                    )
+
+                rev_latency_ms: int | None = None
+                rev_start_dt = parse_iso_utc(review.get("started_at"))
+                rev_end_dt = parse_iso_utc(review.get("completed_at"))
+                if rev_start_dt is not None and rev_end_dt is not None:
+                    rev_latency_ms = max(0, int((rev_end_dt - rev_start_dt).total_seconds() * 1000))
+
+                rev_content = summary or rationale or str(status)
+                if rationale and summary and rationale != summary:
+                    rev_content = f"{summary}\n{rationale}"
+                append_timeline_event(
+                    bundle,
+                    layer=InfoLayer.AI_INTERP.value,
+                    event_type=TimelineEventType.CROSS_AUDIT.value,
+                    actor_id=review["reviewer_id"],
+                    content=rev_content,
+                    stance=rev_stance,
+                    silence_phase=rev_silence_phase,
+                    silence_reason=summary if rev_silence_phase == SilencePhase.MATURATION_SILENCE.value else "",
+                    parent_trigger_id=lead_evt["event_id"] if lead_evt else None,
+                    source_record_id=request_id,
+                    is_simulated=effective_sim,
+                    accepted_into_current_view=accepted_view,
+                    isolation_reasons=isolation_reasons,
+                    latency_ms=rev_latency_ms,
+                    reflex_observation={
+                        "reflex_kind": rev_reflex_kind,
+                        "trigger_event_id": lead_evt["event_id"] if lead_evt else None,
+                        "trigger_event_type": TimelineEventType.AI_TURN.value if lead_evt else None,
+                        "review_status": str(status),
+                        "evidence_count": len(evidence or []),
+                        "advisory_only": True,
+                    } if accepted_view else None,
+                    self_report_optional=self_report,
+                    room_epoch_override=int(review.get("room_epoch", 0)),
+                    context_revision_override=int(review["context_revision"]),
+                    board_revision_override=int(review["board_revision"]),
+                )
+
                 audit_payload = {
                     "request_id": request_id,
                     "attempt_id": review.get("attempt_id"),
@@ -2639,6 +3036,25 @@ class MeetingController:
                 "actor_verification": actor_verification,
                 "board_revision": board["board_revision"],
             })
+            delib = ensure_deliberation_defaults(bundle)
+            art_evt = next(
+                (
+                    evt
+                    for evt in reversed(delib["timeline_events"])
+                    if evt.get("source_record_id") == artifact_id
+                ),
+                None,
+            )
+            append_timeline_event(
+                bundle,
+                layer=InfoLayer.ADOPTED.value,
+                event_type=TimelineEventType.ADOPTION.value,
+                actor_id=actor,
+                content=f"{title}: {item['content']}",
+                stance=NonverbalStance.PROCEED.value,
+                parent_trigger_id=art_evt["event_id"] if art_evt else None,
+                source_record_id=adoption_id,
+            )
             _cancel_queued_reviews(state, room_id, tombstone=True)
             _isolate_stale_queued_direct_dispatches(state, room_id)
             return {"ok": True, "board": board, "item": item}
@@ -2991,6 +3407,427 @@ class MeetingController:
             ):
                 pending.append(job)
         return pending
+
+    def inject_reality(
+        self,
+        room_id: str,
+        *,
+        title: str,
+        excerpt: str,
+        artifact_kind: str = "primary_doc",
+        source_ref: str = "",
+        actor: str = "owner",
+        actor_verification: str = "direct_controller",
+        metadata: dict | None = None,
+        event_timestamp: str | None = None,
+    ) -> dict:
+        """Inject hard external reality (FACT layer) atomically into the single room store (Spec v1.2).
+
+        Preserves exact verbatim excerpt (including indentation/trailing newlines) for SHA-256 integrity,
+        bounds metadata size, normalizes timestamps at ingress, and enforces Owner-only authority.
+        """
+        if not isinstance(title, str) or not isinstance(excerpt, str):
+            raise ValueError("title and excerpt must be strings")
+        clean_title = title.strip()
+        clean_ref = (source_ref if isinstance(source_ref, str) else "").strip()
+        kind = (artifact_kind if isinstance(artifact_kind, str) else "primary_doc").strip().lower()
+        if not clean_title:
+            raise ValueError("reality title is required")
+        if len(clean_title) > MAX_REALITY_TITLE_CHARS:
+            raise ValueError(f"reality title exceeds {MAX_REALITY_TITLE_CHARS} chars")
+        if not excerpt.strip():
+            raise ValueError("reality excerpt is required")
+        # P2-6: Preserve verbatim excerpt without strip() so code diffs keep indentation/newlines.
+        excerpt_bytes = len(excerpt.encode("utf-8"))
+        if excerpt_bytes > MAX_REALITY_EXCERPT_BYTES:
+            raise ValueError(f"reality excerpt exceeds {MAX_REALITY_EXCERPT_BYTES} bytes")
+        if kind not in ALLOWED_REALITY_KINDS:
+            raise ValueError(f"unsupported reality artifact_kind: {kind}")
+        if len(clean_ref) > MAX_SOURCE_REF_CHARS:
+            raise ValueError(f"source_ref exceeds {MAX_SOURCE_REF_CHARS} chars")
+
+        validated_meta: dict | None = None
+        if metadata is not None:
+            if not isinstance(metadata, dict):
+                raise ValueError("metadata must be an object")
+            try:
+                encoded_meta = json.dumps(metadata, ensure_ascii=False, allow_nan=False).encode("utf-8")
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"metadata must be valid JSON: {exc}") from exc
+            if len(encoded_meta) > MAX_REALITY_METADATA_BYTES:
+                raise ValueError(f"metadata exceeds {MAX_REALITY_METADATA_BYTES} bytes")
+            validated_meta = json.loads(encoded_meta.decode("utf-8"))
+
+        normalized_ts = normalize_iso_utc(event_timestamp)
+
+        with self._store.transaction() as state:
+            ensure_state_defaults(state)
+            bundle = state["rooms"][room_id]
+            room = bundle["room"]
+            if actor != "owner":
+                _audit(bundle, "reality_inject_blocked", {
+                    "actor": actor,
+                    "actor_verification": actor_verification,
+                    "reason": "owner_only",
+                })
+                return {"ok": False, "reason": "owner_only", "event": None}
+            if room["stopped"] or room["quota_halted"]:
+                return {"ok": False, "reason": room["halt_reason"] or "stopped", "event": None}
+
+            delib = ensure_deliberation_defaults(bundle)
+            parent_evt = find_latest_trigger_event(
+                delib["timeline_events"],
+                allowed_types=(
+                    TimelineEventType.AI_TURN,
+                    TimelineEventType.CROSS_AUDIT,
+                    TimelineEventType.HUMAN_INPUT,
+                    TimelineEventType.OWNER_SIGNAL,
+                ),
+                room_epoch=int(room["room_epoch"]),
+            )
+            injection_id = f"fact_{new_id()[:10]}"
+            sha = compute_sha256(excerpt)
+            reality_meta = {
+                "injection_id": injection_id,
+                "artifact_kind": kind,
+                "title": clean_title,
+                "source_ref": clean_ref,
+                "content_sha256": sha,
+                "byte_length": excerpt_bytes,
+                "actor": actor,
+                "actor_verification": actor_verification,
+            }
+            if validated_meta:
+                reality_meta["extra"] = validated_meta
+
+            evt = append_timeline_event(
+                bundle,
+                layer=InfoLayer.FACT.value,
+                event_type=TimelineEventType.REALITY_INJECTION.value,
+                actor_id="reality",
+                content=excerpt,
+                stance=NonverbalStance.PROCEED.value,
+                parent_trigger_id=parent_evt["event_id"] if parent_evt else None,
+                source_record_id=injection_id,
+                reality_meta=reality_meta,
+                event_timestamp=normalized_ts,
+            )
+            _audit(bundle, "reality_injected", {
+                "event_id": evt["event_id"],
+                "injection_id": injection_id,
+                "artifact_kind": kind,
+                "title": clean_title,
+                "source_ref": clean_ref,
+                "content_sha256": sha,
+                "actor": actor,
+                "actor_verification": actor_verification,
+                "resurfaced_fragment_ids": (evt.get("nonverbal") or {}).get("resurfaced_fragment_ids", []),
+            })
+            return {"ok": True, "event": evt}
+
+    def record_owner_signal(
+        self,
+        room_id: str,
+        *,
+        signal_kind: str,
+        note: str = "",
+        target_event_id: str | None = None,
+        actor: str = "owner",
+        actor_verification: str = "direct_controller",
+        event_timestamp: str | None = None,
+    ) -> dict:
+        """Record a low-friction Owner signal (`explore`/`unease`/`align`/`silence_brake`) atomically (Spec v1.2).
+
+        P1-4: Enforces Owner-only authority so unauthenticated callers can never mutate OWNER friction or brake state.
+        """
+        kind = (signal_kind if isinstance(signal_kind, str) else "").strip().lower()
+        clean_note = (note if isinstance(note, str) else "").strip()
+        if kind not in ALLOWED_OWNER_SIGNALS:
+            raise ValueError(f"unsupported signal_kind: {kind}")
+        if len(clean_note) > MAX_SIGNAL_NOTE_CHARS:
+            raise ValueError(f"signal note exceeds {MAX_SIGNAL_NOTE_CHARS} chars")
+        normalized_ts = normalize_iso_utc(event_timestamp)
+
+        with self._store.transaction() as state:
+            ensure_state_defaults(state)
+            bundle = state["rooms"][room_id]
+            room = bundle["room"]
+            if actor != "owner":
+                _audit(bundle, "owner_signal_blocked", {
+                    "signal_kind": kind,
+                    "actor": actor,
+                    "actor_verification": actor_verification,
+                    "reason": "owner_only",
+                })
+                return {
+                    "ok": False,
+                    "reason": "owner_only",
+                    "event": None,
+                    "silence_brake_active": bool(ensure_deliberation_defaults(bundle).get("silence_brake_active")),
+                    "cancelled_queued_reviews": [],
+                }
+            if room["stopped"] or room["quota_halted"]:
+                return {"ok": False, "reason": room["halt_reason"] or "stopped", "event": None}
+
+            delib = ensure_deliberation_defaults(bundle)
+            parent_id = target_event_id
+            if parent_id is not None:
+                if not any(e.get("event_id") == parent_id for e in reversed(delib["timeline_events"])):
+                    raise ValueError(f"unknown target_event_id: {parent_id}")
+            else:
+                prev = find_latest_trigger_event(
+                    delib["timeline_events"],
+                    allowed_types=(
+                        TimelineEventType.AI_TURN,
+                        TimelineEventType.CROSS_AUDIT,
+                        TimelineEventType.REALITY_INJECTION,
+                        TimelineEventType.HUMAN_INPUT,
+                    ),
+                    room_epoch=int(room["room_epoch"]),
+                )
+                parent_id = prev["event_id"] if prev else None
+
+            is_brake = kind == OwnerSignalKind.SILENCE_BRAKE.value
+            evt = append_timeline_event(
+                bundle,
+                layer=InfoLayer.OWNER.value,
+                event_type=(
+                    TimelineEventType.SILENCE_HOLD.value
+                    if is_brake
+                    else TimelineEventType.OWNER_SIGNAL.value
+                ),
+                actor_id=actor,
+                content=clean_note,
+                stance=(NonverbalStance.HOLD_SILENCE.value if is_brake else NonverbalStance.PROCEED.value),
+                silence_phase=(SilencePhase.BRAKE_SILENCE.value if is_brake else SilencePhase.NONE.value),
+                silence_reason=(clean_note or "owner_silence_brake") if is_brake else "",
+                parent_trigger_id=parent_id,
+                signal_meta={
+                    "signal_kind": kind,
+                    "actor": actor,
+                    "actor_verification": actor_verification,
+                },
+                event_timestamp=normalized_ts,
+            )
+
+            cancelled_reviews: list[str] = []
+            if is_brake:
+                delib["silence_brake_active"] = True
+                delib["silence_brake_generation"] = int(delib.get("silence_brake_generation", 0)) + 1
+                delib["silence_brake_reason"] = clean_note or "owner_silence_brake"
+                delib["silence_brake_set_at"] = evt["timestamp"]
+                delib["silence_brake_event_id"] = evt["event_id"]
+                for rev in _records(state, "reviews", room_id):
+                    if rev["status"] == ReviewStatus.QUEUED:
+                        rev["status"] = ReviewStatus.CANCELLED
+                        rev["execution_state"] = ExecutionState.CANCELLED
+                        rev["cancel_tombstone"] = True
+                        rev["cancelled_by_silence_brake"] = True
+                        cancelled_reviews.append(rev["request_id"])
+
+            _audit(bundle, "owner_signal_recorded", {
+                "event_id": evt["event_id"],
+                "signal_kind": kind,
+                "target_event_id": parent_id,
+                "silence_brake_active": bool(delib["silence_brake_active"]),
+                "cancelled_queued_reviews": cancelled_reviews,
+                "actor": actor,
+                "actor_verification": actor_verification,
+            })
+            return {
+                "ok": True,
+                "event": evt,
+                "silence_brake_active": bool(delib["silence_brake_active"]),
+                "cancelled_queued_reviews": cancelled_reviews,
+            }
+
+    def release_silence_brake(
+        self,
+        room_id: str,
+        *,
+        reason: str = "owner_released",
+        actor: str = "owner",
+        actor_verification: str = "direct_controller",
+        event_timestamp: str | None = None,
+    ) -> dict:
+        """Explicitly release an active brake silence (Owner-only boundary matching /resume)."""
+        released_ts = normalize_iso_utc(event_timestamp)
+        with self._store.transaction() as state:
+            ensure_state_defaults(state)
+            bundle = state["rooms"][room_id]
+            if actor != "owner":
+                _audit(bundle, "silence_brake_release_blocked", {
+                    "actor": actor,
+                    "actor_verification": actor_verification,
+                    "reason": "owner_only",
+                })
+                return {"ok": False, "reason": "owner_only"}
+            delib = ensure_deliberation_defaults(bundle)
+            was_active = bool(delib.get("silence_brake_active", False))
+            delib["silence_brake_active"] = False
+            delib["silence_brake_reason"] = None
+            delib["silence_brake_set_at"] = None
+            delib["silence_brake_event_id"] = None
+            _audit(bundle, "silence_brake_released", {
+                "was_active": was_active,
+                "reason": (reason or "owner_released")[:MAX_SILENCE_REASON_CHARS],
+                "actor": actor,
+                "actor_verification": actor_verification,
+                "released_at": released_ts,
+            })
+            return {"ok": True, "was_active": was_active, "silence_brake_active": False}
+
+    def record_silence_hold(
+        self,
+        room_id: str,
+        *,
+        actor_id: str,
+        phase: str = SilencePhase.MATURATION_SILENCE.value,
+        reason: str = "",
+        parent_trigger_id: str | None = None,
+        is_simulated: bool = False,
+        event_timestamp: str | None = None,
+    ) -> dict:
+        """Persist a non-verbal maturation silence event (P2-3: brake_silence MUST go through record_owner_signal)."""
+        clean_phase = (phase if isinstance(phase, str) else SilencePhase.MATURATION_SILENCE.value).strip().lower()
+        if clean_phase != SilencePhase.MATURATION_SILENCE.value:
+            raise ValueError("record_silence_hold only accepts maturation_silence; use record_owner_signal(silence_brake) for brake control")
+        clean_actor = (actor_id if isinstance(actor_id, str) else "").strip().lower()
+        if clean_actor not in ("owner", "neon", "codex", "system"):
+            raise ValueError(f"unsupported actor_id: {clean_actor}")
+        normalized_ts = normalize_iso_utc(event_timestamp)
+        with self._store.transaction() as state:
+            ensure_state_defaults(state)
+            bundle = state["rooms"][room_id]
+            room = bundle["room"]
+            if room["stopped"] or room["quota_halted"]:
+                return {"ok": False, "reason": room["halt_reason"] or "stopped", "event": None}
+            layer = InfoLayer.OWNER.value if clean_actor == "owner" else InfoLayer.AI_INTERP.value
+            evt = append_timeline_event(
+                bundle,
+                layer=layer,
+                event_type=TimelineEventType.SILENCE_HOLD.value,
+                actor_id=clean_actor,
+                content=(reason or "").strip()[:MAX_SILENCE_REASON_CHARS],
+                stance=NonverbalStance.HOLD_SILENCE.value,
+                silence_phase=clean_phase,
+                silence_reason=reason,
+                parent_trigger_id=parent_trigger_id,
+                is_simulated=bool(is_simulated),
+                reflex_observation={
+                    "reflex_kind": ReflexKind.HELD_SILENCE.value,
+                    "trigger_event_id": parent_trigger_id,
+                    "advisory_only": True,
+                },
+                event_timestamp=normalized_ts,
+            )
+            _audit(bundle, "silence_hold_recorded", {
+                "event_id": evt["event_id"],
+                "actor_id": clean_actor,
+                "silence_phase": clean_phase,
+            })
+            return {"ok": True, "event": evt}
+
+    def get_handoff_anchor(
+        self,
+        room_id: str,
+        *,
+        now_utc: str | None = None,
+        is_simulated: bool | None = None,
+    ) -> dict:
+        """Return canonical 4-layer handoff anchor without atmosphere summaries or unverified self-reports."""
+        room_state = self.get_room_state(room_id)
+        return build_handoff_anchor(room_state, now_utc=now_utc, is_simulated=is_simulated)
+
+    def _record_meta_observer_fallback_once(self, room_id: str, failed_observer_id: str, err_summary: str) -> bool:
+        """Atomically deduplicate repeated identical observer fallback audits across concurrent GETs (P2-7)."""
+        marker = {"failed_observer_id": failed_observer_id, "error": err_summary}
+        with self._store.transaction() as state:
+            ensure_state_defaults(state)
+            bundle = state["rooms"][room_id]
+            delib = ensure_deliberation_defaults(bundle)
+            if delib.get("last_observer_fallback") == marker:
+                return False
+            delib["last_observer_fallback"] = marker
+            _audit(bundle, "meta_observer_fallback", dict(marker))
+            return True
+
+    def _clear_meta_observer_fallback_if_set(self, room_id: str) -> None:
+        state_snap = self._read_normalized()
+        delib_snap = (state_snap["rooms"][room_id].get("deliberation") or {})
+        if not delib_snap.get("last_observer_fallback"):
+            return
+        with self._store.transaction() as state:
+            ensure_state_defaults(state)
+            delib = ensure_deliberation_defaults(state["rooms"][room_id])
+            delib["last_observer_fallback"] = None
+
+    def get_deliberation_view(
+        self,
+        room_id: str,
+        *,
+        observer: MetaObserverProtocol | None = None,
+        now_utc: str | None = None,
+        is_simulated: bool | None = None,
+    ) -> dict:
+        """Return 4-layer timeline, field fragments, canonical handoff anchor, and independent meta-observation.
+
+        Hard invariants (P1-6 / P2-7 / New P2-1):
+          - Observer receives an isolated deep copy of `room_state` with explicit resolved mode (`is_simulated`).
+          - Canonical `handoff_anchor` is ALWAYS computed by the controller itself (observer cannot override it).
+          - Observer output is strictly JSON-validated (`allow_nan=False`); failures fall back safely with bounded
+            error summary and atomically deduplicated audit recording across concurrent GETs.
+        """
+        now_iso = normalize_iso_utc(now_utc)
+        room_state = self.get_room_state(room_id)
+        resolved_sim = resolve_effective_simulation_mode(room_state, is_simulated=is_simulated)
+        canonical_anchor = build_handoff_anchor(room_state, now_utc=now_iso, is_simulated=resolved_sim)
+        active_observer: MetaObserverProtocol = observer or DeterministicMetaObserver()
+        fallback_error: str | None = None
+        try:
+            observer_input = copy.deepcopy(room_state)
+            observer_input["resolved_is_simulated"] = resolved_sim
+            obs_sig = inspect.signature(active_observer.observe)
+            accepts_sim = "is_simulated" in obs_sig.parameters or any(
+                p.kind == inspect.Parameter.VAR_KEYWORD for p in obs_sig.parameters.values()
+            )
+            if accepts_sim:
+                raw_obs = active_observer.observe(observer_input, now_utc=now_iso, is_simulated=resolved_sim)
+            else:
+                raw_obs = active_observer.observe(observer_input, now_utc=now_iso)
+            if not isinstance(raw_obs, dict):
+                raise TypeError("meta observer returned non-dict observation")
+            cleaned_obs = {k: v for k, v in raw_obs.items() if k != "handoff_anchor"}
+            cleaned_obs["advisory_only"] = True
+            cleaned_obs.setdefault("is_simulated_scope", resolved_sim)
+            json.dumps(cleaned_obs, ensure_ascii=False, allow_nan=False)
+            meta_obs = cleaned_obs
+            self._clear_meta_observer_fallback_if_set(room_id)
+        except Exception as exc:
+            err_summary = f"{type(exc).__name__}: {str(exc)[:160]}"
+            fallback_error = err_summary
+            failed_id = str(getattr(active_observer, "observer_id", "unknown"))[:80]
+            fallback = DeterministicMetaObserver()
+            meta_obs = fallback.observe(copy.deepcopy(room_state), now_utc=now_iso, is_simulated=resolved_sim)
+            meta_obs["fallback_from_observer"] = failed_id
+            meta_obs["fallback_error"] = err_summary
+            self._record_meta_observer_fallback_once(room_id, failed_id, err_summary)
+
+        delib = room_state.get("deliberation") or {}
+        return {
+            "room_id": room_id,
+            "room_epoch": int(room_state["room"]["room_epoch"]),
+            "is_simulated_scope": resolved_sim,
+            "context_revision": int(room_state["room"]["active_context_revision"]),
+            "board_revision": int(room_state["room"]["board_revision"]),
+            "silence_brake_active": bool(delib.get("silence_brake_active", False)),
+            "silence_brake_reason": delib.get("silence_brake_reason"),
+            "timeline_events": list(delib.get("timeline_events") or []),
+            "field_fragments": list(delib.get("field_fragments") or []),
+            "meta_observation": meta_obs,
+            "handoff_anchor": canonical_anchor,
+            "observer_fallback_error": fallback_error,
+        }
 
     def get_dispatch(self, dispatch_id: str) -> dict:
         return self._read_normalized()["dispatches"][dispatch_id]

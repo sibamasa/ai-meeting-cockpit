@@ -15,6 +15,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from core.deliberation import format_deliberation_context_block, sanitize_prior_scene_snapshot
+
 QUOTA_ERROR_RE = re.compile(
     r"(rate.?limit|quota|insufficient_quota|usage.?limit|credits?.?exhausted|\b429\b|limit reached)",
     re.IGNORECASE,
@@ -178,6 +180,11 @@ class ProcessRegistry:
         with self._gate:
             if int(epoch) > self._room_epochs.get(room_id, 0):
                 self._room_epochs[room_id] = int(epoch)
+
+    def run_under_gate(self, fn: Callable[[], Any]) -> Any:
+        """Serialize a state commit (e.g., silence_brake) with spawn_if_allowed under the same short lock (P1-5)."""
+        with self._gate:
+            return fn()
 
     def spawn_if_allowed(
         self,
@@ -471,6 +478,116 @@ class CodexAdapter:
         finally:
             self.processes.unregister(job_id)
 
+    @staticmethod
+    def build_review_prompt(
+        *,
+        room_id: str,
+        room_name: str,
+        goal: str,
+        constraints: list[str],
+        board_items: list[dict[str, Any]],
+        snapshot_text: str,
+        lead_answer: str,
+        context_revision: int,
+        board_revision: int,
+        prior_snapshots: list[dict[str, Any]] | None = None,
+        deliberation_context: dict[str, Any] | None = None,
+        submitted_actor: str = "owner",
+    ) -> str:
+        """Build Codex auto-review prompt with FACT/OWNER delivery (P1-1), self-report stripping (P1-2), and honest actor attribution."""
+        board_summary = (
+            "\n".join(
+                f"- [{item.get('title', '無題')}] {item.get('content', '')}"
+                for item in board_items
+            )
+            or "(まだ決まったことはありません)"
+        )
+        constraints_text = "\n".join(f"- {c}" for c in constraints) or "(特段の制約なし)"
+
+        prior_briefs: list[dict[str, Any]] = []
+        for snap in (prior_snapshots or [])[-3:]:
+            clean_snap = sanitize_prior_scene_snapshot(snap)
+            if clean_snap is not None:
+                prior_briefs.append(clean_snap)
+        prior_block = (
+            json.dumps(prior_briefs, ensure_ascii=False)
+            if prior_briefs
+            else "(これが最初の断面です)"
+        )
+        delib_block = format_deliberation_context_block(deliberation_context)
+        delib_section = f"{delib_block}\n\n" if delib_block else ""
+        input_label = (
+            f"【Owner の確定入力（認証済み） (r{context_revision})】"
+            if submitted_actor == "owner"
+            else f"【ローカル会議入力（未認証ローカル送信） (r{context_revision})】"
+        )
+
+        return (
+            "あなたは複数AI会議の静かな聴き手・反証役（Codex）です。\n"
+            "主担当（NEON）が会議へ投稿した完成回答1件を、目的・制約・決まったこと・外部の現物・会議の情勢・過去の凍結断面と照合して評価してください。\n"
+            "重要ルール:\n"
+            "1. 決まったことや制約への違反・外部現物との明確な矛盾・危険な前提が具体案として入った時だけ disposition='objection_raised'（✋挙手）にする。\n"
+            "2. 現時点では違反はないが、会話の方向性に今後の気掛かりや未確定の別視点があり、今は探索のテンポを止めず裏で覚えておきたい時は disposition='watch_silent'（👀様子見）にする。\n"
+            "3. 問題も持ち越すべき気掛かりもなければ disposition='agree_silent'（😌うなずき）にし、無理にアラ探しをしない。\n"
+            "4. 根拠が足りず妥当性を判定できない時は disposition='insufficient_evidence' にする。\n"
+            "5. 表層の柔らかい言い回し（「比較用」「仮案」など）に引っ張られず、決まったことと外部現物と今の目的に照らして判断する。\n"
+            "6. 過去の凍結断面がある場合は、当時の情勢を書き換えず『当時の断面』と『今の情勢』の差分から re_evaluation を記録する。\n"
+            "7. 観測できた事実(evidence)と未確認の推測(assumptions)を必ず分け、ファイル編集やコマンド実行は一切行わない。\n\n"
+            f"【部屋】{room_name} (`{room_id}`)\n"
+            f"【版】入力版 r{context_revision} / 決まったこと版 b{board_revision}\n"
+            f"【目的】{goal}\n"
+            f"【守るべき制約】\n{constraints_text}\n\n"
+            f"【決まったこと（Owner が残した確定事項）】\n{board_summary}\n\n"
+            f"{delib_section}"
+            f"【これまでの凍結断面（客観メタのみ）】\n{prior_block}\n\n"
+            f"{input_label}\n{snapshot_text}\n\n"
+            f"【主担当 (NEON) の完成回答】\n{lead_answer}\n"
+        )
+
+    @staticmethod
+    def build_direct_prompt(
+        *,
+        room_name: str,
+        goal: str,
+        constraints: list[str],
+        board_items: list[dict[str, Any]],
+        snapshot_text: str,
+        context_revision: int,
+        board_revision: int,
+        deliberation_context: dict[str, Any] | None = None,
+        submitted_actor: str = "owner",
+    ) -> str:
+        """Build direct Codex turn prompt including delivered FACT/OWNER/CROSS_AUDIT context and honest actor attribution."""
+        board_summary = (
+            "\n".join(f"- [{item.get('title', '無題')}] {item.get('content', '')}" for item in board_items)
+            or "(まだ決まったことはありません)"
+        )
+        constraints_text = "\n".join(f"- {c}" for c in constraints) or "(特段の制約なし)"
+        delib_block = format_deliberation_context_block(deliberation_context)
+        delib_section = f"{delib_block}\n\n" if delib_block else ""
+        caller_intro = (
+            "あなたは複数AI会議に参加中の Codex です。認証済み Owner から直接指名されました。\n"
+            if submitted_actor == "owner"
+            else "あなたは複数AI会議に参加中の Codex です。ローカル会議（未認証ローカル送信）から直接指名されました。\n"
+        )
+        direct_label = (
+            "【Owner からの直接依頼（認証済み）】"
+            if submitted_actor == "owner"
+            else "【ローカル会議からの直接依頼（未認証ローカル送信）】"
+        )
+        return (
+            f"{caller_intro}"
+            "回答スタイル: 最初の1段落（140字程度）だけで結論・要点・一言会話が成立するように書き始め、"
+            "詳しい理由や手順が必要な時だけ空行を挟んで2段落目以降に書いてください。\n"
+            "ファイル変更やコマンド実行は行わず、会議への返答本文だけを簡潔な日本語で出力してください。\n\n"
+            f"【部屋】{room_name} (r{context_revision} / b{board_revision})\n"
+            f"【目的】{goal}\n"
+            f"【制約】\n{constraints_text}\n\n"
+            f"【決まったこと】\n{board_summary}\n\n"
+            f"{delib_section}"
+            f"{direct_label}\n{snapshot_text}\n"
+        )
+
     def run_auto_review(
         self,
         *,
@@ -488,6 +605,8 @@ class CodexAdapter:
         room_epoch: int = 0,
         thread_id: str | None = None,
         prior_snapshots: list[dict[str, Any]] | None = None,
+        deliberation_context: dict[str, Any] | None = None,
+        submitted_actor: str = "owner",
         is_simulated: bool = False,
         timeout_sec: int = 180,
         effort_override: str | None = None,
@@ -531,50 +650,19 @@ class CodexAdapter:
                 "usage_observable": {"observed": False, "error": "codex_not_found"},
             }
 
-        board_summary = (
-            "\n".join(
-                f"- [{item.get('title', '無題')}] {item.get('content', '')}"
-                for item in board_items
-            )
-            or "(まだ決まったことはありません)"
-        )
-        constraints_text = "\n".join(f"- {c}" for c in constraints) or "(特段の制約なし)"
-
-        prior_briefs: list[dict[str, Any]] = []
-        for snap in (prior_snapshots or [])[-3:]:
-            prior_briefs.append(
-                {
-                    "context_revision": snap.get("context_revision"),
-                    "disposition": snap.get("disposition"),
-                    "scene_context": snap.get("scene_context"),
-                    "self_stance": snap.get("self_stance"),
-                }
-            )
-        prior_block = (
-            json.dumps(prior_briefs, ensure_ascii=False)
-            if prior_briefs
-            else "(これが最初の断面です)"
-        )
-
-        prompt = (
-            "あなたは複数AI会議の静かな聴き手・反証役（Codex）です。\n"
-            "主担当（NEON）が会議へ投稿した完成回答1件を、目的・制約・決まったこと・会議の情勢・過去の凍結断面と照合して評価してください。\n"
-            "重要ルール:\n"
-            "1. 決まったことや制約への違反・明確な矛盾・危険な前提が具体案として入った時だけ disposition='objection_raised'（✋挙手）にする。\n"
-            "2. 現時点では違反はないが、会話の方向性に今後の気掛かりや未確定の別視点があり、今は探索のテンポを止めず裏で覚えておきたい時は disposition='watch_silent'（👀様子見）にする。\n"
-            "3. 問題も持ち越すべき気掛かりもなければ disposition='agree_silent'（😌うなずき）にし、無理にアラ探しをしない。\n"
-            "4. 根拠が足りず妥当性を判定できない時は disposition='insufficient_evidence' にする。\n"
-            "5. 表層の柔らかい言い回し（「比較用」「仮案」など）に引っ張られず、決まったことと今の目的に照らして判断する。\n"
-            "6. 過去の凍結断面がある場合は、当時の情勢を書き換えず『当時の断面』と『今の情勢』の差分から re_evaluation を記録する。\n"
-            "7. 観測できた事実(evidence)と未確認の推測(assumptions)を必ず分け、ファイル編集やコマンド実行は一切行わない。\n\n"
-            f"【部屋】{room_name} (`{room_id}`)\n"
-            f"【版】入力版 r{context_revision} / 決まったこと版 b{board_revision}\n"
-            f"【目的】{goal}\n"
-            f"【守るべき制約】\n{constraints_text}\n\n"
-            f"【決まったこと（Owner が残した確定事項）】\n{board_summary}\n\n"
-            f"【これまでの凍結断面（不変スナップショット）】\n{prior_block}\n\n"
-            f"【Owner の確定入力 (r{context_revision})】\n{snapshot_text}\n\n"
-            f"【主担当 (NEON) の完成回答】\n{lead_answer}\n"
+        prompt = self.build_review_prompt(
+            room_id=room_id,
+            room_name=room_name,
+            goal=goal,
+            constraints=constraints,
+            board_items=board_items,
+            snapshot_text=snapshot_text,
+            lead_answer=lead_answer,
+            context_revision=context_revision,
+            board_revision=board_revision,
+            prior_snapshots=prior_snapshots,
+            deliberation_context=deliberation_context,
+            submitted_actor=submitted_actor,
         )
 
         # P2-5: Respect the caller's pre-reservation snapshot for model and reasoning_effort.
@@ -852,6 +940,8 @@ class CodexAdapter:
         board_revision: int,
         room_epoch: int = 0,
         is_simulated: bool = False,
+        deliberation_context: dict[str, Any] | None = None,
+        submitted_actor: str = "owner",
         timeout_sec: int = 180,
         effort_override: str | None = None,
         model_override: str | None = None,
@@ -887,21 +977,16 @@ class CodexAdapter:
                 "aborted_by_stop": False,
             }
 
-        board_summary = (
-            "\n".join(f"- [{item.get('title', '無題')}] {item.get('content', '')}" for item in board_items)
-            or "(まだ決まったことはありません)"
-        )
-        constraints_text = "\n".join(f"- {c}" for c in constraints) or "(特段の制約なし)"
-        prompt = (
-            "あなたは複数AI会議に参加中の Codex です。Ownerから直接指名されました。\n"
-            "回答スタイル: 最初の1段落（140字程度）だけで結論・要点・一言会話が成立するように書き始め、"
-            "詳しい理由や手順が必要な時だけ空行を挟んで2段落目以降に書いてください。\n"
-            "ファイル変更やコマンド実行は行わず、会議への返答本文だけを簡潔な日本語で出力してください。\n\n"
-            f"【部屋】{room_name} (r{context_revision} / b{board_revision})\n"
-            f"【目的】{goal}\n"
-            f"【制約】\n{constraints_text}\n\n"
-            f"【決まったこと】\n{board_summary}\n\n"
-            f"【Ownerからの直接依頼】\n{snapshot_text}\n"
+        prompt = self.build_direct_prompt(
+            room_name=room_name,
+            goal=goal,
+            constraints=constraints,
+            board_items=board_items,
+            snapshot_text=snapshot_text,
+            context_revision=context_revision,
+            board_revision=board_revision,
+            deliberation_context=deliberation_context,
+            submitted_actor=submitted_actor,
         )
 
         cfg = self.current_config() if (model_override is None or effort_override not in ALLOWED_CODEX_EFFORTS) else {}

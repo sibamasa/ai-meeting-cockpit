@@ -27,5 +27,5 @@ jobs:
       - name: Byte-compile check
         run: python -m compileall -q app core sidecar scripts tests
 
-      - name: Run controller and fault-boundary tests
-        run: python -m unittest tests/test_controller.py tests/test_fault_boundaries.py -v
+      - name: Run controller, fault-boundary, and deliberation tests
+        run: python -m unittest tests/test_controller.py tests/test_fault_boundaries.py tests/test_deliberation.py -v

@@ -168,6 +168,12 @@ def _write_dispatch_brief(task: dict[str, Any]) -> Path:
     recent_turns = task.get("recent_turns", [])
     recent_reviews = task.get("recent_reviews", [])
     snapshot_text = task.get("snapshot_text", "")
+    submitted_actor = str(task.get("submitted_actor") or "local_user")
+    input_heading = (
+        f"## 今回の Owner 確定入力（認証済み） (r{ctx_rev})"
+        if submitted_actor == "owner"
+        else f"## 今回のローカル会議入力（未認証ローカル送信） (r{ctx_rev})"
+    )
 
     task_epoch = task.get("room_epoch")
     task_sim = bool(task.get("is_simulated", False))
@@ -215,6 +221,43 @@ def _write_dispatch_brief(task: dict[str, Any]) -> Path:
         or "- (まだ確認反応はありません)"
     )
 
+    # P1-1: Render delivered FACT reality injections, Owner signals, and resurfaced cores into NEON's actual brief.
+    delib_ctx = task.get("deliberation_context") if isinstance(task.get("deliberation_context"), dict) else {}
+    delib_facts = delib_ctx.get("facts") or []
+    facts_block = (
+        "\n".join(
+            f"- [{f.get('artifact_kind', 'fact')}] {f.get('title', '')} "
+            f"(出典: {f.get('source_ref') or '現物'}, sha256:{str(f.get('content_sha256') or '')[:12]})\n"
+            f"  {str(f.get('excerpt', ''))[:500]}"
+            for f in delib_facts[-5:]
+        )
+        or "- (外部現物の割り込みはありません)"
+    )
+    delib_signals = delib_ctx.get("owner_signals") or []
+    signals_block = (
+        "\n".join(
+            f"- [{s.get('signal_kind', '')}] {str(s.get('note', ''))[:240] or '(メモなし)'}"
+            for s in delib_signals[-5:]
+        )
+        or "- (特段の直近サインはありません)"
+    )
+    delib_objections = delib_ctx.get("recent_objections") or []
+    objections_block = (
+        "\n".join(
+            f"- [異議 {o.get('actor_id', 'codex')}] {str(o.get('summary', ''))[:300]}"
+            for o in delib_objections[-4:]
+        )
+        or "- (未解消の異種指摘はありません)"
+    )
+    delib_resurfaced = delib_ctx.get("resurfaced_fragments") or []
+    resurfaced_block = (
+        "\n".join(
+            f"- [{r.get('layer', '')}] {str(r.get('summary', ''))[:160]} (再浮上 {r.get('resurface_count', 0)}回)"
+            for r in delib_resurfaced[:4]
+        )
+        or "- (再浮上した過去論点はありません)"
+    )
+
     runtime_dir = REPO_ROOT / "runtime"
     runtime_dir.mkdir(parents=True, exist_ok=True)
     brief_path = runtime_dir / f"dispatch_{dispatch_id}.md"
@@ -233,9 +276,13 @@ def _write_dispatch_brief(task: dict[str, Any]) -> Path:
         f"## 目的\n{goal}\n\n"
         f"## 守るべき制約\n{constraints_block}\n\n"
         f"## 決まったこと (b{board_rev})\n{board_block}\n\n"
+        f"## 外部の現物・事実 (FACT)\n{facts_block}\n\n"
+        f"## 直近の Owner サイン (OWNER)\n{signals_block}\n\n"
+        f"## 直近の異種モデル指摘 (CROSS_AUDIT)\n{objections_block}\n\n"
+        f"## 再浮上した過去論点\n{resurfaced_block}\n\n"
         f"## 直近の会議の流れ\n{history_block}\n\n"
         f"## 直近の Codex の反応\n{reviews_block}\n\n"
-        f"## 今回のOwner確定入力 (r{ctx_rev})\n{snapshot_text}\n\n"
+        f"{input_heading}\n{snapshot_text}\n\n"
         f"## 回答スタイル（重要）\n"
         f"- **最初の1段落（140字程度）だけで結論・要点・一言会話が成立する**ように書き始めてください。\n"
         f"- 詳しい根拠・手順・図解が必要な場合だけ、空行を挟んで2段落目以降に続けてください。\n\n"
