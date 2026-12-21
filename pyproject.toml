@@ -1,0 +1,28 @@
+[project]
+name = "ai-meeting-cockpit"
+version = "0.1.0"
+description = "Local-first, human-in-the-loop multi-AI meeting cockpit with deterministic safety boundaries."
+readme = "README.md"
+license = { text = "Apache-2.0" }
+requires-python = ">=3.11"
+authors = [{ name = "sibamasa" }]
+keywords = ["ai-agents", "multi-agent", "codex", "human-in-the-loop", "orchestration", "safety"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: Apache Software License",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+]
+dependencies = []
+
+[project.optional-dependencies]
+e2e = ["playwright>=1.48"]
+
+[project.urls]
+Homepage = "https://github.com/sibamasa/ai-meeting-cockpit"
+Repository = "https://github.com/sibamasa/ai-meeting-cockpit"
+Issues = "https://github.com/sibamasa/ai-meeting-cockpit/issues"

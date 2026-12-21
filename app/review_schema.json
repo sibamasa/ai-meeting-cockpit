@@ -1,0 +1,105 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "disposition",
+    "scene_context",
+    "self_stance",
+    "re_evaluation",
+    "summary",
+    "rationale",
+    "target_claim",
+    "evidence",
+    "assumptions"
+  ],
+  "properties": {
+    "disposition": {
+      "type": "string",
+      "enum": [
+        "agree_silent",
+        "watch_silent",
+        "objection_raised",
+        "insufficient_evidence"
+      ],
+      "description": "agree_silent=うなずき(😌), watch_silent=発言せず様子見(👀), objection_raised=挙手して指摘(✋), insufficient_evidence=根拠不足"
+    },
+    "scene_context": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["phase", "focus", "open_questions"],
+      "properties": {
+        "phase": {
+          "type": "string",
+          "enum": ["exploring", "narrowing", "deciding", "reviewing"],
+          "description": "この時点での会議全体のフェーズ"
+        },
+        "focus": {
+          "type": "string",
+          "description": "この時点で会話がフォーカスしている主題（1行）"
+        },
+        "open_questions": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "この時点でまだ未確定だったこと"
+        }
+      }
+    },
+    "self_stance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["why_silent_or_speak", "private_concern", "trigger_hint"],
+      "properties": {
+        "why_silent_or_speak": {
+          "type": "string",
+          "description": "なぜ今この場では黙るのか、あるいはなぜ今挙手するのか"
+        },
+        "private_concern": {
+          "type": "string",
+          "description": "この時点で抱いている気掛かりや別視点（なければ空文字）"
+        },
+        "trigger_hint": {
+          "type": "string",
+          "description": "次に話がどう動いたら挙手・見直しするか（なければ空文字）"
+        }
+      }
+    },
+    "re_evaluation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["prior_status", "diff_from_prior"],
+      "properties": {
+        "prior_status": {
+          "type": "string",
+          "enum": ["none", "still_watching", "updated", "triggered", "resolved", "reopened"],
+          "description": "過去の凍結断面に対する現在の見立て"
+        },
+        "diff_from_prior": {
+          "type": "string",
+          "description": "過去の凍結断面（当時の情勢・メモ）と今の情勢を比べて、何が変わったか"
+        }
+      }
+    },
+    "summary": {
+      "type": "string",
+      "description": "1行で読める短い要旨"
+    },
+    "rationale": {
+      "type": "string",
+      "description": "今の見立て（右パネルで読んだときに納得できる簡潔な説明）"
+    },
+    "target_claim": {
+      "type": "string",
+      "description": "対象とした主担当の発言・前提"
+    },
+    "evidence": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "発言・決まったことから直接確認できた観測事実"
+    },
+    "assumptions": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "確認できていない推測や前提（観測事実と分ける）"
+    }
+  }
+}

@@ -1,0 +1,2594 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="cockpit-owner-token" content="__COCKPIT_OWNER_TOKEN__" />
+  <title>AI Meeting Cockpit</title>
+  <style>
+    :root {
+      --bg-0: #0d1017;
+      --bg-1: #0a0d13;
+      --bg-2: #141a25;
+      --bg-3: #1b2333;
+      --border: rgba(255, 255, 255, 0.075);
+      --border-strong: rgba(255, 255, 255, 0.14);
+      --text-0: #edf2f7;
+      --text-1: #b8c4d9;
+      --text-2: #7e8ba3;
+      --room-a: #38bdf8;
+      --room-b: #a78bfa;
+      --owner: #818cf8;
+      --neon: #38bdf8;
+      --codex: #fbbf24;
+      --watch: #c084fc;
+      --ok: #34d399;
+      --warn: #f59e0b;
+      --danger: #f87171;
+      --mock: #fb923c;
+      --font-sans: "Segoe UI", "Yu Gothic UI", "Meiryo", system-ui, -apple-system, sans-serif;
+      --font-mono: "Cascadia Code", "Consolas", ui-monospace, monospace;
+    }
+
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      height: 100%;
+      width: 100%;
+      overflow: hidden;
+      font-family: var(--font-sans);
+      font-size: 14px;
+      line-height: 1.65;
+      background: var(--bg-0);
+      color: var(--text-0);
+      color-scheme: dark;
+    }
+
+    .app-shell {
+      display: flex;
+      height: 100vh;
+      width: 100vw;
+      overflow: hidden;
+    }
+
+    /* Slim Left Sidebar */
+    .sidebar {
+      width: 184px;
+      flex-shrink: 0;
+      background: var(--bg-1);
+      border-right: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      padding: 10px 8px;
+      gap: 8px;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 4px 8px 6px;
+      gap: 6px;
+    }
+    .brand-name {
+      font-size: 12.5px;
+      font-weight: 700;
+      color: var(--text-1);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .mock-pill {
+      display: none;
+      font-size: 10px;
+      font-weight: 700;
+      color: #fed7aa;
+      background: rgba(251, 146, 60, 0.16);
+      border: 1px solid rgba(251, 146, 60, 0.45);
+      border-radius: 999px;
+      padding: 1px 6px;
+      flex-shrink: 0;
+    }
+    .mock-pill.show { display: inline-flex; }
+
+    .room-list {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      flex: 1;
+      overflow-y: auto;
+    }
+    .room-btn {
+      width: 100%;
+      background: transparent;
+      border: 1px solid transparent;
+      border-radius: 9px;
+      padding: 8px 10px;
+      color: var(--text-1);
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 13px;
+      font-weight: 600;
+      text-align: left;
+      transition: background 0.15s, color 0.15s;
+    }
+    .room-btn:hover { background: rgba(255, 255, 255, 0.04); color: var(--text-0); }
+    .room-btn.active {
+      background: var(--bg-2);
+      color: var(--text-0);
+      border-color: var(--border-strong);
+    }
+    .room-btn-left {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      min-width: 0;
+    }
+    .room-dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; }
+    .room-dot.room-a { background: var(--room-a); }
+    .room-dot.room-b { background: var(--room-b); }
+    .room-indicator { color: var(--warn); font-size: 12px; }
+
+    .sidebar-status-btn {
+      width: 100%;
+      background: transparent;
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      padding: 7px 9px;
+      color: var(--text-1);
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 12px;
+      transition: background 0.15s, color 0.15s;
+    }
+    .sidebar-status-btn:hover { background: var(--bg-2); color: var(--text-0); }
+
+    /* Center Column */
+    .main {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      background: var(--bg-0);
+    }
+    .topbar {
+      height: 50px;
+      flex-shrink: 0;
+      padding: 0 18px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .topbar-left {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+    }
+    .header-room-name {
+      font-size: 14.5px;
+      font-weight: 700;
+      white-space: nowrap;
+    }
+    .header-room-name.room-a { color: var(--room-a); }
+    .header-room-name.room-b { color: var(--room-b); }
+    .header-goal {
+      font-size: 12px;
+      color: var(--text-2);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .topbar-actions {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      flex-shrink: 0;
+    }
+
+    .model-pill-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      border: 1px solid var(--border);
+      background: transparent;
+      color: var(--text-2);
+      border-radius: 999px;
+      padding: 3px 10px;
+      font-size: 11.5px;
+      font-weight: 600;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .model-pill-btn:hover { border-color: var(--border-strong); background: var(--bg-2); color: var(--text-0); }
+    .pill-neon { color: #7dd3fc; }
+    .pill-codex { color: #fde68a; }
+
+    .btn {
+      border: 1px solid var(--border-strong);
+      background: var(--bg-2);
+      color: var(--text-0);
+      border-radius: 8px;
+      padding: 5px 10px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .btn:hover:not(:disabled) { background: var(--bg-3); }
+    .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+    .btn-ghost { background: transparent; border-color: var(--border); color: var(--text-1); }
+    .btn-ghost:hover, .btn-ghost.active { background: var(--bg-2); border-color: var(--border-strong); color: var(--text-0); }
+    .btn-danger-soft { background: rgba(248, 113, 113, 0.1); border-color: rgba(248, 113, 113, 0.3); color: #fca5a5; }
+    .btn-ok-soft { background: rgba(52, 211, 153, 0.12); border-color: rgba(52, 211, 153, 0.36); color: #6ee7b7; }
+
+    .halt-banner {
+      display: none;
+      padding: 7px 18px;
+      background: rgba(248, 113, 113, 0.12);
+      border-bottom: 1px solid rgba(248, 113, 113, 0.3);
+      color: #fecaca;
+      font-size: 12px;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .halt-banner.show { display: flex; }
+
+    /* Timeline — clean conversation focus */
+    .timeline {
+      flex: 1;
+      overflow-y: auto;
+      padding: 20px 20px 22px;
+    }
+    .timeline-inner {
+      max-width: 740px;
+      margin: 0 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .empty-state {
+      text-align: center;
+      padding: 56px 20px;
+      color: var(--text-2);
+    }
+    .empty-state h2 { margin: 0 0 8px; color: var(--text-1); font-size: 16px; }
+    .empty-state p { margin: 0; font-size: 13px; }
+
+    .msg-row {
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
+    }
+    .avatar {
+      width: 30px;
+      height: 30px;
+      border-radius: 9px;
+      flex-shrink: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      margin-top: 2px;
+      border: 1px solid transparent;
+    }
+    .avatar svg { width: 16px; height: 16px; display: block; }
+    .avatar.owner { background: rgba(129, 140, 248, 0.14); border-color: rgba(129, 140, 248, 0.36); color: #c7d2fe; }
+    .avatar.neon { background: rgba(56, 189, 248, 0.14); border-color: rgba(56, 189, 248, 0.36); color: #7dd3fc; }
+    .avatar.codex { background: rgba(251, 191, 36, 0.14); border-color: rgba(251, 191, 36, 0.4); color: #fde68a; }
+
+    .msg-card {
+      flex: 1;
+      min-width: 0;
+      border-radius: 11px;
+      padding: 10px 14px;
+      border: 1px solid var(--border);
+      border-left-width: 3px;
+      border-left-style: solid;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      transition: border-color 0.15s, box-shadow 0.15s;
+    }
+    .msg-card.owner { background: rgba(129, 140, 248, 0.055); border-color: rgba(129, 140, 248, 0.14); border-left-color: var(--owner); }
+    .msg-card.neon { background: rgba(56, 189, 248, 0.04); border-color: rgba(56, 189, 248, 0.13); border-left-color: var(--neon); }
+    .msg-card.codex { background: rgba(251, 191, 36, 0.05); border-color: rgba(251, 191, 36, 0.18); border-left-color: var(--codex); }
+    .msg-card.selectable { cursor: pointer; }
+    .msg-card.selectable:hover { border-color: rgba(255, 255, 255, 0.2); }
+    .msg-card.selected {
+      box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.48);
+      border-color: rgba(56, 189, 248, 0.45);
+    }
+
+    .msg-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 12px;
+    }
+    .msg-head-left {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      font-weight: 700;
+      flex-wrap: wrap;
+    }
+    .speaker-owner { color: #c7d2fe; }
+    .speaker-neon { color: var(--neon); }
+    .speaker-codex { color: var(--codex); }
+    .speaker-sub { font-weight: 500; font-size: 11px; color: var(--text-2); }
+    .subtle-tag {
+      font-size: 10.5px;
+      font-weight: 600;
+      color: #fed7aa;
+      background: rgba(251, 146, 60, 0.14);
+      border: 1px solid rgba(251, 146, 60, 0.32);
+      border-radius: 999px;
+      padding: 0 6px;
+    }
+    .decided-pill {
+      font-size: 10.5px;
+      font-weight: 600;
+      color: #6ee7b7;
+      background: rgba(52, 211, 153, 0.1);
+      border: 1px solid rgba(52, 211, 153, 0.28);
+      border-radius: 999px;
+      padding: 0 7px;
+    }
+
+    .stale-notice {
+      font-size: 11.5px;
+      color: #fbbf24;
+      background: rgba(245, 158, 11, 0.07);
+      border-left: 2px solid rgba(245, 158, 11, 0.55);
+      padding: 3px 9px;
+      border-radius: 0 6px 6px 0;
+    }
+
+    /* Markdown rendering inside timeline & right panel */
+    .markdown-body {
+      font-size: 14px;
+      line-height: 1.68;
+      color: #f1f5f9;
+      word-break: break-word;
+    }
+    .markdown-body p { margin: 0 0 8px; }
+    .markdown-body p:last-child { margin-bottom: 0; }
+    .markdown-body h1, .markdown-body h2, .markdown-body h3, .markdown-body h4 {
+      margin: 10px 0 5px;
+      color: #f8fafc;
+      line-height: 1.4;
+    }
+    .markdown-body h1 { font-size: 16px; }
+    .markdown-body h2 { font-size: 15px; }
+    .markdown-body h3 { font-size: 14.5px; }
+    .markdown-body h4 { font-size: 13.5px; }
+    .markdown-body ul, .markdown-body ol { margin: 4px 0 8px 20px; padding: 0; }
+    .markdown-body li { margin-bottom: 3px; }
+    .markdown-body code {
+      font-family: var(--font-mono);
+      font-size: 12.5px;
+      background: rgba(255, 255, 255, 0.08);
+      padding: 1px 5px;
+      border-radius: 4px;
+    }
+    .markdown-body pre {
+      background: #080b10;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 9px 11px;
+      overflow-x: auto;
+      margin: 6px 0;
+    }
+    .markdown-body pre code {
+      background: transparent;
+      padding: 0;
+      font-size: 12px;
+      line-height: 1.5;
+      display: block;
+    }
+
+    .inline-full-body {
+      margin-top: 6px;
+      padding-top: 8px;
+      border-top: 1px dashed var(--border-strong);
+      font-size: 13.5px;
+    }
+
+    .ref-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 2px; }
+    .ref-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      border: 1px solid var(--border-strong);
+      background: rgba(10, 13, 19, 0.55);
+      color: var(--text-1);
+      border-radius: 8px;
+      padding: 3px 9px;
+      font-size: 11.5px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .ref-chip:hover { border-color: rgba(56, 189, 248, 0.5); color: var(--text-0); }
+    .ref-chip img { width: 18px; height: 18px; border-radius: 4px; object-fit: cover; display: block; }
+
+    /* Slack / Discord style ultra-compact non-verbal reaction chip */
+    .msg-footer {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-top: 2px;
+      min-height: 24px;
+    }
+    .footer-left { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .footer-right { display: inline-flex; align-items: center; gap: 4px; }
+
+    .react-chip {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 4px;
+      height: 24px;
+      padding: 0 8px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: rgba(255, 255, 255, 0.03);
+      color: var(--text-1);
+      font-size: 13px;
+      line-height: 1;
+      cursor: pointer;
+      transition: border-color 0.15s, background 0.15s;
+    }
+    .react-chip:hover { background: rgba(255, 255, 255, 0.08); border-color: var(--border-strong); }
+    .react-chip.selected { border-color: rgba(192, 132, 252, 0.65); background: rgba(192, 132, 252, 0.14); }
+    .react-chip.nod.selected { border-color: rgba(52, 211, 153, 0.6); background: rgba(52, 211, 153, 0.14); }
+    .react-chip.quiet-listen {
+      cursor: default;
+      opacity: 0.72;
+      font-size: 12px;
+      color: var(--text-2);
+    }
+    .react-chip.quiet-listen:hover { background: rgba(255, 255, 255, 0.03); border-color: var(--border); }
+    .react-chip.err {
+      border-color: rgba(248, 113, 113, 0.45);
+      color: #fca5a5;
+      font-size: 11.5px;
+    }
+
+    .text-link {
+      background: transparent;
+      border: none;
+      color: #7dd3fc;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      padding: 2px 4px;
+      border-radius: 5px;
+    }
+    .text-link:hover { background: rgba(56, 189, 248, 0.12); }
+
+    .subtle-action {
+      background: transparent;
+      border: none;
+      color: var(--text-2);
+      font-size: 11.5px;
+      cursor: pointer;
+      padding: 2px 6px;
+      border-radius: 5px;
+      opacity: 0.58;
+      transition: opacity 0.15s, background 0.15s, color 0.15s;
+      white-space: nowrap;
+    }
+    .msg-card:hover .subtle-action, .subtle-action:focus-visible { opacity: 1; }
+    .subtle-action:hover { color: var(--text-0); background: rgba(255, 255, 255, 0.06); }
+
+    /* Codex Objection Row (Only shown when actively raising hand) */
+    .handup-row { display: flex; align-items: flex-start; gap: 10px; margin-top: -5px; }
+    .handup-card {
+      flex: 1;
+      min-width: 0;
+      border-radius: 10px;
+      border: 1px solid rgba(251, 191, 36, 0.34);
+      border-left: 3px solid var(--codex);
+      background: rgba(251, 191, 36, 0.055);
+      overflow: hidden;
+    }
+    .handup-card.selected { box-shadow: 0 0 0 1px rgba(251, 191, 36, 0.65); }
+    .handup-bar {
+      width: 100%;
+      background: transparent;
+      border: none;
+      color: #fde68a;
+      padding: 8px 12px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      cursor: pointer;
+      text-align: left;
+      font-size: 12.5px;
+      font-weight: 600;
+    }
+    .handup-bar:hover { background: rgba(251, 191, 36, 0.08); }
+
+    /* Active reply indicator ONLY for active response (NEON or direct Codex) */
+    .inflight-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 12.5px;
+      color: #bae6fd;
+      padding: 8px 12px;
+      border-radius: 9px;
+      background: rgba(56, 189, 248, 0.07);
+      border: 1px solid rgba(56, 189, 248, 0.24);
+    }
+    .inflight-row.codex {
+      color: #fde68a;
+      background: rgba(251, 191, 36, 0.07);
+      border-color: rgba(251, 191, 36, 0.28);
+    }
+    .pen-bob { display: inline-block; animation: bob 1.3s infinite ease-in-out; }
+    @keyframes bob {
+      0%, 100% { transform: translateY(0px); opacity: 0.75; }
+      50% { transform: translateY(-2px); opacity: 1; }
+    }
+
+    .read-boundary {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      color: var(--text-2);
+      font-size: 11px;
+    }
+    .read-boundary::before, .read-boundary::after { content: ""; flex: 1; height: 1px; background: var(--border); }
+    .queued-box {
+      border-radius: 10px;
+      border: 1px dashed rgba(129, 140, 248, 0.45);
+      background: rgba(129, 140, 248, 0.05);
+      padding: 9px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+    .queued-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 12px;
+      font-weight: 600;
+      color: #c7d2fe;
+    }
+    .queued-item {
+      font-size: 13px;
+      color: var(--text-0);
+      white-space: pre-wrap;
+      padding-top: 4px;
+      border-top: 1px solid rgba(255, 255, 255, 0.05);
+    }
+    .queued-item:first-of-type { border-top: none; }
+
+    /* Composer */
+    .composer-wrap {
+      flex-shrink: 0;
+      padding: 6px 20px 12px;
+      border-top: 1px solid var(--border);
+      background: var(--bg-0);
+    }
+    .composer-inner {
+      max-width: 740px;
+      margin: 0 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .dest-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 12px;
+      flex-wrap: wrap;
+    }
+    .dest-label {
+      font-weight: 700;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      color: var(--text-1);
+    }
+    .dest-room.room-a { color: var(--room-a); }
+    .dest-room.room-b { color: var(--room-b); }
+    .dest-agent.neon { color: var(--neon); }
+    .dest-agent.codex { color: var(--codex); }
+    .dest-dots { display: inline-flex; align-items: center; gap: 3px; }
+    .mini-dot { width: 6px; height: 6px; border-radius: 50%; display: inline-block; }
+    .mini-dot.neon { background: var(--neon); }
+    .mini-dot.codex { background: var(--codex); }
+    .dest-sub { font-weight: 400; font-size: 11px; color: var(--text-2); }
+
+    .target-switch {
+      display: inline-flex;
+      background: var(--bg-1);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 2px;
+      gap: 2px;
+    }
+    .target-btn {
+      border: none;
+      background: transparent;
+      color: var(--text-2);
+      font-size: 11px;
+      font-weight: 600;
+      padding: 3px 10px;
+      border-radius: 999px;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .target-btn.active.neon { background: rgba(56, 189, 248, 0.18); color: #bae6fd; }
+    .target-btn.active.codex { background: rgba(251, 191, 36, 0.2); color: #fde68a; }
+
+    .input-box {
+      display: flex;
+      flex-direction: column;
+      background: var(--bg-2);
+      border: 1px solid var(--border-strong);
+      border-radius: 13px;
+      overflow: hidden;
+      transition: border-color 0.15s;
+    }
+    .input-box:focus-within { border-color: rgba(56, 189, 248, 0.6); }
+    .input-box.dest-codex:focus-within { border-color: rgba(251, 191, 36, 0.65); }
+    .input-box.drag-over { border-color: var(--neon); background: rgba(56, 189, 248, 0.08); }
+
+    .attachment-strip {
+      display: none;
+      height: 44px;
+      align-items: center;
+      gap: 8px;
+      overflow-x: auto;
+      overflow-y: hidden;
+      padding: 4px 8px;
+      border-bottom: 1px solid var(--border);
+      background: rgba(10, 13, 19, 0.45);
+    }
+    .attachment-strip.has-items { display: flex; }
+    .att-chip {
+      height: 32px;
+      flex-shrink: 0;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 2px 6px 2px 3px;
+      border-radius: 8px;
+      border: 1px solid var(--border-strong);
+      background: var(--bg-3);
+      font-size: 11.5px;
+      color: var(--text-1);
+    }
+    .att-chip-preview {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      background: transparent;
+      border: none;
+      padding: 0;
+      color: inherit;
+      cursor: pointer;
+      max-width: 150px;
+    }
+    .att-chip img { width: 26px; height: 26px; object-fit: cover; border-radius: 5px; display: block; }
+    .att-chip-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .att-chip-del {
+      background: transparent;
+      border: none;
+      color: var(--text-2);
+      cursor: pointer;
+      padding: 0 3px;
+      font-size: 12px;
+      line-height: 1;
+    }
+    .att-chip-del:hover { color: var(--danger); }
+
+    .input-main { display: flex; align-items: flex-end; gap: 8px; padding: 9px 10px 9px 13px; }
+    .input-main textarea {
+      flex: 1;
+      border: none;
+      background: transparent;
+      color: var(--text-0);
+      font-family: var(--font-sans);
+      font-size: 14px;
+      line-height: 1.5;
+      resize: none;
+      min-height: 64px;
+      max-height: clamp(140px, 27vh, 230px);
+      overflow-y: auto;
+      padding: 2px 0;
+      outline: none;
+    }
+    .input-main textarea::placeholder { color: var(--text-2); }
+    .composer-right-controls { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+    .attach-btn {
+      background: transparent;
+      border: 1px solid var(--border);
+      color: var(--text-2);
+      border-radius: 8px;
+      padding: 6px 9px;
+      font-size: 12px;
+      cursor: pointer;
+    }
+    .attach-btn:hover { color: var(--text-0); background: rgba(255, 255, 255, 0.06); }
+    .send-btn {
+      flex-shrink: 0;
+      border: none;
+      border-radius: 9px;
+      padding: 7px 15px;
+      font-size: 13px;
+      font-weight: 700;
+      cursor: pointer;
+      background: var(--neon);
+      color: #06131c;
+    }
+    .send-btn.codex { background: var(--codex); color: #1f1402; }
+    .send-btn.queued { background: var(--bg-3); color: #c7d2fe; border: 1px solid rgba(129, 140, 248, 0.45); }
+    .send-btn:disabled { opacity: 0.35; cursor: not-allowed; }
+
+    /* Right Panel — Closed by default; 2 tabs only (詳細 / 決まったこと) */
+    .board-drawer {
+      width: 0;
+      flex-shrink: 0;
+      background: var(--bg-1);
+      border-left: 0 solid var(--border);
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      transition: width 0.2s ease;
+    }
+    .board-drawer.open { width: 400px; border-left-width: 1px; }
+    .drawer-header {
+      height: 50px;
+      flex-shrink: 0;
+      padding: 0 12px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .drawer-tabs {
+      display: inline-flex;
+      background: var(--bg-0);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 2px;
+      gap: 2px;
+    }
+    .drawer-tab {
+      border: none;
+      background: transparent;
+      color: var(--text-2);
+      font-size: 11.5px;
+      font-weight: 700;
+      padding: 4px 10px;
+      border-radius: 6px;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .drawer-tab.active { background: var(--bg-2); color: var(--text-0); }
+    .drawer-body {
+      flex: 1;
+      overflow-y: auto;
+      padding: 14px 15px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .panel-kicker { font-size: 11px; font-weight: 700; color: var(--text-2); }
+    .panel-card {
+      background: var(--bg-2);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px 13px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      font-size: 13px;
+    }
+    .panel-card h3 { margin: 0; font-size: 14px; color: #f8fafc; }
+    .panel-card p { margin: 0; color: var(--text-1); }
+    .panel-card ul { margin: 2px 0 0 18px; padding: 0; color: var(--text-1); }
+
+    .layer-box {
+      border-radius: 9px;
+      padding: 10px 11px;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      font-size: 12.5px;
+    }
+    .layer-box.now { background: rgba(56, 189, 248, 0.06); border: 1px solid rgba(56, 189, 248, 0.25); }
+    .layer-box.now.raised { background: rgba(251, 191, 36, 0.08); border-color: rgba(251, 191, 36, 0.34); }
+    .layer-box.now.resolved { background: rgba(52, 211, 153, 0.07); border-color: rgba(52, 211, 153, 0.28); }
+    .layer-box.origin { background: rgba(10, 13, 19, 0.68); border: 1px dashed rgba(192, 132, 252, 0.35); }
+    .layer-title {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--text-1);
+    }
+    .tag-chip {
+      display: inline-flex;
+      align-items: center;
+      font-size: 10.5px;
+      font-weight: 700;
+      padding: 1px 8px;
+      border-radius: 999px;
+      border: 1px solid transparent;
+      white-space: nowrap;
+    }
+    .tag-chip.watch { color: #e9d5ff; background: rgba(192, 132, 252, 0.14); border-color: rgba(192, 132, 252, 0.36); }
+    .tag-chip.raised { color: #fde68a; background: rgba(251, 191, 36, 0.16); border-color: rgba(251, 191, 36, 0.42); }
+    .tag-chip.resolved { color: #6ee7b7; background: rgba(52, 211, 153, 0.12); border-color: rgba(52, 211, 153, 0.34); }
+    .kv-list { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--text-1); }
+    .kv-list strong { color: var(--text-2); font-weight: 600; margin-right: 6px; }
+
+    .board-item {
+      padding: 10px 12px;
+      border-radius: 9px;
+      background: var(--bg-2);
+      border: 1px solid rgba(52, 211, 153, 0.25);
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      font-size: 12.5px;
+      margin-bottom: 8px;
+    }
+    .board-item-title { font-weight: 700; color: #a7f3d0; }
+    .constraint-line {
+      font-size: 12px;
+      color: var(--text-1);
+      padding: 3px 0 3px 10px;
+      border-left: 2px solid var(--border-strong);
+      margin-bottom: 4px;
+    }
+    .aux-preview-image {
+      width: 100%;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: #080b10;
+      display: block;
+    }
+    .aux-preview-code {
+      background: #080b10;
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      padding: 11px;
+      font-family: var(--font-mono);
+      font-size: 12px;
+      line-height: 1.55;
+      color: #e2e8f0;
+      white-space: pre-wrap;
+      overflow-x: auto;
+    }
+
+    /* Settings & Model Modal */
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(4, 6, 10, 0.72);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      z-index: 50;
+      padding: 16px;
+    }
+    .modal-backdrop.open { display: flex; }
+    .modal-card {
+      width: 100%;
+      max-width: 540px;
+      max-height: 86vh;
+      background: var(--bg-1);
+      border: 1px solid var(--border-strong);
+      border-radius: 14px;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.65);
+    }
+    .modal-header {
+      padding: 13px 16px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-weight: 700;
+    }
+    .modal-body {
+      padding: 14px 16px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .settings-group {
+      background: var(--bg-2);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px 13px;
+      display: flex;
+      flex-direction: column;
+      gap: 9px;
+      font-size: 12.5px;
+    }
+    .settings-group-title {
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--text-1);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    .field label { display: block; font-size: 11px; color: var(--text-2); margin-bottom: 4px; }
+    .field select {
+      width: 100%;
+      background: var(--bg-0);
+      border: 1px solid var(--border-strong);
+      border-radius: 7px;
+      color: var(--text-0);
+      padding: 6px 8px;
+      font-size: 12.5px;
+      font-family: inherit;
+    }
+    .note-box {
+      font-size: 11.5px;
+      color: var(--text-2);
+      background: rgba(10, 13, 19, 0.65);
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      padding: 7px 9px;
+      line-height: 1.5;
+    }
+    .kv-row { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+    .mono { font-family: var(--font-mono); font-size: 11.5px; color: var(--text-2); word-break: break-all; }
+    .mode-switch { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+    .mode-btn {
+      border: 1px solid var(--border);
+      background: var(--bg-1);
+      color: var(--text-2);
+      border-radius: 8px;
+      padding: 7px 10px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .mode-btn.active.live { background: rgba(52, 211, 153, 0.14); border-color: rgba(52, 211, 153, 0.45); color: var(--ok); }
+    .mode-btn.active.mock { background: rgba(251, 146, 60, 0.16); border-color: rgba(251, 146, 60, 0.45); color: var(--mock); }
+    .mini-input {
+      flex: 1;
+      background: var(--bg-0);
+      border: 1px solid var(--border-strong);
+      border-radius: 7px;
+      color: var(--text-0);
+      padding: 6px 9px;
+      font-size: 12px;
+      font-family: var(--font-mono);
+    }
+    details.audit-fold summary {
+      cursor: pointer;
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--text-1);
+      list-style: none;
+    }
+    .audit-list {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--text-2);
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      max-height: 160px;
+      overflow-y: auto;
+      margin-top: 8px;
+    }
+    .audit-row { padding: 5px 7px; border-radius: 6px; background: var(--bg-0); word-break: break-all; }
+
+    .toast {
+      position: fixed;
+      bottom: 18px;
+      right: 18px;
+      background: var(--bg-3);
+      border: 1px solid var(--border-strong);
+      color: var(--text-0);
+      padding: 8px 14px;
+      border-radius: 10px;
+      font-size: 12.5px;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.2s;
+      z-index: 60;
+    }
+    .toast.show { opacity: 1; }
+  </style>
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Slim Left Sidebar -->
+    <aside class="sidebar" data-testid="sidebar">
+      <div class="brand">
+        <span class="brand-name">AI Meeting Cockpit</span>
+        <span class="mock-pill" id="mockPill">模擬</span>
+      </div>
+      <nav class="room-list" id="roomList" aria-label="部屋一覧"></nav>
+      <button class="sidebar-status-btn" id="openSettingsBtn" data-testid="open-settings-btn" type="button" title="モデル・接続設定を開く">
+        <span id="sidebarStatusText">🟢 接続中</span>
+        <span>⚙</span>
+      </button>
+    </aside>
+
+    <!-- Main Unified Meeting Column -->
+    <main class="main">
+      <header class="topbar">
+        <div class="topbar-left">
+          <span class="header-room-name room-a" id="headerRoomName" data-testid="header-room-name">案件A</span>
+          <span class="header-goal" id="headerGoal"></span>
+        </div>
+        <div class="topbar-actions">
+          <button class="model-pill-btn" id="headerModelPill" data-testid="header-model-pill" type="button" title="NEON / Codex のモデルと推論強度を確認・変更"></button>
+          <button class="btn btn-danger-soft" id="stopBtn" data-testid="stop-btn" type="button">停止</button>
+          <button class="btn btn-ok-soft" id="resumeBtn" data-testid="resume-btn" type="button" style="display:none;">再開</button>
+          <button class="btn btn-ghost" id="toggleBoardBtn" data-testid="toggle-board-btn" type="button">決まったこと</button>
+        </div>
+      </header>
+
+      <div class="halt-banner" id="haltBanner" data-testid="halt-banner">
+        <span id="haltReasonText">この部屋は停止中です。新規のAI起動・自動確認は行いません。</span>
+        <button class="btn btn-ok-soft" id="haltResumeBtn" type="button" style="padding:3px 10px;font-size:12px;">再開</button>
+      </div>
+
+      <section class="timeline" id="timeline" data-testid="timeline">
+        <div class="timeline-inner" id="timelineInner"></div>
+      </section>
+
+      <footer class="composer-wrap">
+        <div class="composer-inner">
+          <div class="dest-row">
+            <div class="dest-label" id="destLabel" data-testid="dest-label"></div>
+            <div class="target-switch" role="group" aria-label="送信モード">
+              <button class="target-btn active neon" id="targetNeonBtn" data-testid="target-neon-btn" type="button">会議（NEON＋Codex確認）</button>
+              <button class="target-btn codex" id="targetCodexBtn" data-testid="target-codex-btn" type="button">Codexのみ</button>
+            </div>
+          </div>
+          <div class="input-box" id="inputBox">
+            <div class="attachment-strip" id="attachmentStrip" data-testid="attachment-strip"></div>
+            <div class="input-main">
+              <textarea
+                id="chatInput"
+                data-testid="chat-input"
+                rows="3"
+                placeholder="メッセージを入力…（Enterで送信 / Shift+Enterで改行）"
+              ></textarea>
+              <div class="composer-right-controls">
+                <input type="file" id="imageFileInput" data-testid="image-file-input" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden />
+                <button class="attach-btn" id="attachImageBtn" data-testid="attach-image-btn" type="button" title="画像を添付（貼り付け・ドロップも可）">📎 画像</button>
+                <button class="send-btn" id="sendBtn" data-testid="send-btn" type="button">送信</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </footer>
+    </main>
+
+    <!-- Right Auxiliary Panel (Closed by default; 2 tabs: 詳細 / 決まったこと) -->
+    <aside class="board-drawer" id="boardDrawer" data-testid="board-drawer" aria-hidden="true">
+      <div class="drawer-header">
+        <div class="drawer-tabs" role="tablist">
+          <button class="drawer-tab active" id="tabPreviewBtn" data-testid="aux-tab-preview" type="button">詳細</button>
+          <button class="drawer-tab" id="tabBoardBtn" data-testid="aux-tab-board" type="button">決まったこと</button>
+        </div>
+        <button class="btn btn-ghost" id="closeBoardBtn" data-testid="close-board-btn" type="button" style="padding:3px 8px;">✕</button>
+      </div>
+      <div class="drawer-body" id="previewPanelBody" data-testid="aux-preview-body"></div>
+      <div class="drawer-body" id="boardPanelBody" style="display:none;">
+        <div>
+          <div class="panel-kicker" id="boardTitle" style="margin-bottom:8px;">決まったこと（Owner が残した内容のみ）</div>
+          <div id="boardItems" data-testid="board-items"></div>
+        </div>
+        <div>
+          <div class="panel-kicker" style="margin-bottom:6px;">この部屋の守るべき制約</div>
+          <div id="constraintsList"></div>
+        </div>
+      </div>
+    </aside>
+  </div>
+
+  <!-- Settings & Model Modal -->
+  <div class="modal-backdrop" id="settingsModal" data-testid="settings-modal" aria-hidden="true">
+    <div class="modal-card" role="dialog" aria-modal="true" aria-label="モデル・接続設定">
+      <div class="modal-header">
+        <span>モデル・接続設定</span>
+        <button class="btn btn-ghost" id="closeSettingsBtn" data-testid="close-settings-btn" type="button" style="padding:3px 8px;">✕</button>
+      </div>
+      <div class="modal-body">
+        <!-- NEON Model & Connection -->
+        <div class="settings-group">
+          <div class="settings-group-title">
+            <span style="color:#7dd3fc;">✦ NEON（主担当・Antigravity App）</span>
+            <span class="mono" id="defaultModelLabel">既定: Gemini 4 Neon</span>
+          </div>
+          <div class="form-grid">
+            <div class="field">
+              <label for="neonModelSelect">モデル</label>
+              <select id="neonModelSelect" data-testid="neon-model-select"></select>
+            </div>
+            <div class="field">
+              <label for="neonEffortSelect">推論強度</label>
+              <select id="neonEffortSelect" data-testid="neon-effort-select"></select>
+            </div>
+          </div>
+          <div class="kv-row"><span>状態 / Sidecar</span><span id="connNeonVal">-</span></div>
+          <div class="mono" id="convIdVal">会話ID: 未参加</div>
+          <div class="note-box">
+            既存会話の途中モデル変更は公式 <code>agentapi</code> 非対応のため、変更時は<strong>決まったことと直近の流れを引き継いで再参加</strong>します。
+          </div>
+          <div style="display:flex;gap:8px;">
+            <button class="btn" id="joinNeonBtn" data-testid="join-neon-btn" type="button" style="flex:1;">決まったことを引き継いで参加</button>
+          </div>
+          <div style="display:flex;gap:6px;">
+            <input class="mini-input" id="attachConvInput" placeholder="既存 conversation_id (UUID) を紐付け" />
+            <button class="btn btn-ghost" id="attachConvBtn" type="button">紐付け</button>
+          </div>
+        </div>
+
+        <!-- Codex Model & Effort -->
+        <div class="settings-group">
+          <div class="settings-group-title">
+            <span style="color:#fde68a;">🛡 Codex（静かな聴き手・反証役）</span>
+            <span id="connCodexVal" style="font-size:11px;color:var(--ok);">-</span>
+          </div>
+          <div class="form-grid">
+            <div class="field">
+              <label for="codexModelSelect">モデル</label>
+              <select id="codexModelSelect" data-testid="codex-model-select"></select>
+            </div>
+            <div class="field">
+              <label for="codexEffortSelect">推論強度</label>
+              <select id="codexEffortSelect" data-testid="codex-effort-select"></select>
+            </div>
+          </div>
+          <div class="note-box">
+            部屋ごとの会話と裏メモを維持したまま、<strong>次ターンから即時反映</strong>されます。
+          </div>
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+            <span class="mono" id="codexThreadLabel">この部屋の継続記憶: 未開始</span>
+            <button class="btn btn-ghost" id="resetCodexThreadBtn" data-testid="reset-codex-thread-btn" type="button" style="padding:3px 9px;font-size:11px;">この部屋の記憶をリセット</button>
+          </div>
+        </div>
+
+        <!-- Execution Mode -->
+        <div class="settings-group">
+          <div class="settings-group-title"><span>実行モード（実AIと模擬を区別）</span></div>
+          <div class="mode-switch">
+            <button class="mode-btn active live" id="modeLiveBtn" data-testid="mode-live-btn" type="button">実AIモード</button>
+            <button class="mode-btn mock" id="modeMockBtn" data-testid="mode-mock-btn" type="button">模擬テスト</button>
+          </div>
+        </div>
+
+        <!-- Audit / Safety Tools (Folded by default to stay uncluttered) -->
+        <div class="settings-group">
+          <details class="audit-fold" id="auditDetails">
+            <summary>安全・監査ツール ▾</summary>
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:8px;">
+              <div class="mono" id="internalStatsLine"></div>
+              <button class="btn btn-danger-soft" id="simQuotaBtn" data-testid="sim-quota-btn" type="button" style="padding:3px 9px;font-size:11px;">枠不足停止テスト</button>
+            </div>
+            <div class="audit-list" id="auditList" data-testid="audit-list"></div>
+          </details>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    const DEFAULT_NEON_MODEL = "gemini-4-neon-xhigh";
+    const FALLBACK_NEON_MODELS = [
+      { id: "gemini-4-neon", label: "Gemini 4 Neon（推奨）", supports_effort: true },
+      { id: "gemini-4-carbon", label: "Gemini 4 Carbon", supports_effort: true },
+      { id: "gemini-4-hydrogen", label: "Gemini 4 Hydrogen（軽量高速）", supports_effort: true },
+      { id: "claude-opus-5-5", label: "Claude Opus 5.5", supports_effort: false },
+    ];
+    const FALLBACK_NEON_EFFORTS = [
+      { id: "low", label: "Low" },
+      { id: "medium", label: "Medium（公式標準）" },
+      { id: "high", label: "High" },
+      { id: "xhigh", label: "Extra（xhigh）" },
+    ];
+    const FALLBACK_CODEX_MODELS = [
+      { id: "", label: "ローカル既定（~/.codex/config.toml）" },
+      { id: "gpt-6.2-astra", label: "gpt-6.2-astra" },
+      { id: "gpt-6.2-sol", label: "gpt-6.2-sol" },
+      { id: "gpt-6.1-terra", label: "gpt-6.1-terra" },
+      { id: "gpt-6.1-sol", label: "gpt-6.1-sol" },
+    ];
+    const FALLBACK_CODEX_EFFORTS = [
+      { id: "low", label: "low（最速・省枠）" },
+      { id: "medium", label: "medium（既定バランス）" },
+      { id: "high", label: "high" },
+      { id: "xhigh", label: "xhigh" },
+      { id: "max", label: "max" },
+      { id: "ultra", label: "ultra" },
+    ];
+
+    const ICONS = {
+      owner: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4"/><path d="M4 20c1.6-3.8 5-5.5 8-5.5s6.4 1.7 8 5.5"/></svg>`,
+      neon: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l2.6 6.4L21 12l-6.4 2.6L12 21l-2.6-6.4L3 12l6.4-2.6L12 3z"/></svg>`,
+      codex: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l7 3v6c0 4.5-3 7.8-7 9-4-1.2-7-4.5-7-9V6l7-3z"/><path d="M9.5 12.2l1.8 1.8 3.6-3.8"/></svg>`,
+    };
+
+    const PHASE_LABELS = {
+      exploring: "探索中",
+      narrowing: "絞り込み中",
+      deciding: "合意・決定中",
+      reviewing: "確認中",
+    };
+    const PRIOR_LABELS = {
+      none: { text: "初回確認", cls: "watch" },
+      still_watching: { text: "様子見", cls: "watch" },
+      updated: { text: "見直し", cls: "watch" },
+      triggered: { text: "指摘", cls: "raised" },
+      resolved: { text: "解消", cls: "resolved" },
+      reopened: { text: "再浮上", cls: "raised" },
+    };
+
+    const state = {
+      currentRoomId: "room-a",
+      rooms: [],
+      roomData: null,
+      bridge: null,
+      targetByRoom: { "room-a": "neon", "room-b": "neon" },
+      draftInputByRoom: { "room-a": "", "room-b": "" },
+      attachmentsByRoom: { "room-a": [], "room-b": [] },
+      mode: "live", // "live" | "mock"
+      inlineExpanded: new Set(),
+      boardOpen: false, // Closed by default
+      auxTab: "preview", // "preview" (詳細) | "board" (決まったこと)
+      auxPreview: null, // { kind: "turn"|"review"|"image"|"diagram", id?, ... }
+      auxItems: {},
+      settingsOpen: false,
+      modelSelectorsBuilt: false,
+      pendingNeonModel: DEFAULT_NEON_MODEL,
+      isComposing: false,
+      lastRenderedSignature: "",
+      lastItemCountByRoom: {},
+      serverInstanceId: null,
+      ownerAuthExpiredNotified: false,
+    };
+
+    const $ = (id) => document.getElementById(id);
+
+    function showToast(msg) {
+      const el = $("toast");
+      el.textContent = msg;
+      el.classList.add("show");
+      clearTimeout(showToast._t);
+      showToast._t = setTimeout(() => el.classList.remove("show"), 2600);
+    }
+
+    const OWNER_TOKEN = (() => {
+      const raw = document.querySelector('meta[name="cockpit-owner-token"]')?.getAttribute("content") || "";
+      return raw && !raw.includes("COCKPIT_OWNER_TOKEN") ? raw : "";
+    })();
+
+    async function api(method, path, body) {
+      const opts = { method, headers: {} };
+      if (OWNER_TOKEN) {
+        opts.headers["X-Cockpit-Owner-Token"] = OWNER_TOKEN;
+      }
+      if (body !== undefined) {
+        opts.headers["Content-Type"] = "application/json";
+        opts.body = JSON.stringify(body);
+      }
+      const res = await fetch(path, opts);
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        if (res.status === 403 && data.reason === "owner_only") {
+          throw new Error("Owner認証が必要です。サーバー起動時の Owner URL から開き直してください。");
+        }
+        throw new Error(data.detail || data.error || data.reason || `HTTP ${res.status}`);
+      }
+      return data;
+    }
+
+    function escapeHtml(str) {
+      return String(str ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    }
+
+    function isSafeImageSrc(src) {
+      const s = String(src || "").trim();
+      return s.startsWith("/api/uploads/") || /^data:image\/(png|jpeg|webp|gif);base64,/i.test(s);
+    }
+
+    function parseNeonModelId(fullId) {
+      const raw = String(fullId || DEFAULT_NEON_MODEL).trim();
+      for (const eff of ["xhigh", "high", "medium", "low"]) {
+        if (raw.endsWith("-" + eff)) {
+          return { base: raw.slice(0, -(eff.length + 1)), effort: eff };
+        }
+      }
+      return { base: raw, effort: "medium" };
+    }
+
+    function composeNeonModelId(base, effort) {
+      const catalog = state.bridge?.model_catalog?.neon_models || FALLBACK_NEON_MODELS;
+      const entry = catalog.find((m) => m.id === base);
+      if (entry && !entry.supports_effort) return base;
+      return `${base}-${effort || "xhigh"}`;
+    }
+
+    function formatNeonShort(fullId) {
+      const { base, effort } = parseNeonModelId(fullId);
+      const nameMap = {
+        "gemini-4-neon": "Neon",
+        "gemini-4-carbon": "Carbon",
+        "gemini-4-hydrogen": "Hydrogen",
+        "claude-opus-5-5": "Opus 5.5",
+      };
+      const effMap = { low: "Low", medium: "Med", high: "High", xhigh: "Extra" };
+      const label = nameMap[base] || base;
+      if (base === "claude-opus-5-5") return label;
+      return `${label} (${effMap[effort] || effort})`;
+    }
+
+    function registerAuxItem(item) {
+      const id = `aux-${Object.keys(state.auxItems).length + 1}`;
+      state.auxItems[id] = item;
+      return id;
+    }
+
+    function formatInlineMarkdown(escapedLine) {
+      const codeSpans = [];
+      let text = escapedLine.replace(/`([^`]+)`/g, (_, code) => {
+        const idx = codeSpans.length;
+        codeSpans.push(`<code>${code}</code>`);
+        return `\u0000CODE${idx}\u0000`;
+      });
+      text = text.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+      text = text.replace(/\u0000CODE(\d+)\u0000/g, (_, idx) => codeSpans[Number(idx)]);
+      return text;
+    }
+
+    /* Extract images & mermaid blocks for compact center chips while keeping rich full Markdown for right panel / inline expand */
+    function extractMediaAndDiagrams(rawText) {
+      const src = String(rawText ?? "").replace(/\r\n/g, "\n");
+      const lines = src.split("\n");
+      const images = [];
+      const diagrams = [];
+      const cleanLines = [];
+      let inCode = false;
+      let codeLang = "";
+      let codeBuf = [];
+
+      for (const line of lines) {
+        const fence = /^```([a-zA-Z0-9_-]*)\s*$/.exec(line.trim());
+        if (fence) {
+          if (!inCode) {
+            inCode = true;
+            codeLang = (fence[1] || "").toLowerCase();
+            codeBuf = [];
+            if (codeLang !== "mermaid") cleanLines.push(line);
+          } else {
+            if (codeLang === "mermaid") {
+              diagrams.push(codeBuf.join("\n"));
+            } else {
+              cleanLines.push(line);
+            }
+            inCode = false;
+            codeLang = "";
+            codeBuf = [];
+          }
+          continue;
+        }
+        if (inCode) {
+          if (codeLang === "mermaid") codeBuf.push(line);
+          else cleanLines.push(line);
+          continue;
+        }
+        const imgMatch = /^!\[([^\]]*)\]\(([^)]+)\)$/.exec(line.trim());
+        if (imgMatch && isSafeImageSrc(imgMatch[2])) {
+          images.push({ alt: imgMatch[1].trim() || "添付画像", src: imgMatch[2].trim() });
+          continue;
+        }
+        cleanLines.push(line);
+      }
+      return { cleanText: cleanLines.join("\n").trim(), images, diagrams };
+    }
+
+    function splitLeadAndRest(cleanText) {
+      const text = String(cleanText || "").trim();
+      if (!text) return { lead: "", rest: "", hasMore: false };
+
+      const blocks = text.split(/\n{2,}/).map((b) => b.trim()).filter(Boolean);
+      if (blocks.length === 0) return { lead: "", rest: "", hasMore: false };
+
+      let leadBlock = blocks[0];
+      let restStart = 1;
+      // If first block is just a short heading line (e.g. "### Title"), include the following paragraph in the lead
+      if (/^#{1,4}\s+[^\n]+$/.test(leadBlock) && blocks.length >= 2 && !blocks[1].startsWith("```")) {
+        leadBlock = `${leadBlock}\n\n${blocks[1]}`;
+        restStart = 2;
+      }
+
+      const remaining = blocks.slice(restStart).join("\n\n");
+
+      // Avoid cutting inside a fenced code block
+      if (leadBlock.startsWith("```") || leadBlock.length <= 220) {
+        return { lead: leadBlock, rest: remaining, hasMore: Boolean(remaining) };
+      }
+
+      // Long first paragraph fallback: split cleanly near 140-200 chars on sentence boundary
+      const windowText = leadBlock.slice(0, 210);
+      const breakIdx = Math.max(windowText.lastIndexOf("。"), windowText.lastIndexOf("\n"));
+      const cutAt = breakIdx >= 90 ? breakIdx + 1 : 185;
+      const lead = leadBlock.slice(0, cutAt).trim() + (cutAt < leadBlock.length && !leadBlock.slice(0, cutAt).endsWith("。") ? "…" : "");
+      const restParts = [leadBlock.slice(cutAt).trim(), remaining].filter(Boolean);
+      return { lead, rest: restParts.join("\n\n"), hasMore: restParts.length > 0 };
+    }
+
+    function renderMarkdown(rawText, { inlineMedia = false } = {}) {
+      const src = String(rawText ?? "").replace(/\r\n/g, "\n");
+      const lines = src.split("\n");
+      const out = [];
+      let inCode = false;
+      let codeLang = "";
+      let codeBuf = [];
+      let listType = null;
+      let paraBuf = [];
+
+      const flushPara = () => {
+        if (paraBuf.length) {
+          out.push(`<p>${paraBuf.map((l) => formatInlineMarkdown(escapeHtml(l))).join("<br>")}</p>`);
+          paraBuf = [];
+        }
+      };
+      const flushList = () => {
+        if (listType) {
+          out.push(`</${listType}>`);
+          listType = null;
+        }
+      };
+
+      for (const line of lines) {
+        const fence = /^```([a-zA-Z0-9_-]*)\s*$/.exec(line.trim());
+        if (fence) {
+          flushPara();
+          flushList();
+          if (!inCode) {
+            inCode = true;
+            codeLang = (fence[1] || "").toLowerCase();
+            codeBuf = [];
+          } else {
+            const codeText = codeBuf.join("\n");
+            if (codeLang === "mermaid" && inlineMedia) {
+              out.push(`<div class="aux-preview-code">${escapeHtml(codeText)}</div>`);
+            } else {
+              out.push(`<pre><code>${escapeHtml(codeText)}</code></pre>`);
+            }
+            inCode = false;
+            codeLang = "";
+            codeBuf = [];
+          }
+          continue;
+        }
+        if (inCode) {
+          codeBuf.push(line);
+          continue;
+        }
+
+        const trimmed = line.trim();
+        if (!trimmed) {
+          flushPara();
+          flushList();
+          continue;
+        }
+
+        const imgMatch = /^!\[([^\]]*)\]\(([^)]+)\)$/.exec(trimmed);
+        if (imgMatch && isSafeImageSrc(imgMatch[2])) {
+          flushPara();
+          flushList();
+          if (inlineMedia) {
+            out.push(`<img class="aux-preview-image" src="${escapeHtml(imgMatch[2].trim())}" alt="${escapeHtml(imgMatch[1].trim() || "画像")}" style="margin:6px 0;" />`);
+          }
+          continue;
+        }
+
+        const hMatch = /^(#{1,4})\s+(.+)$/.exec(trimmed);
+        if (hMatch) {
+          flushPara();
+          flushList();
+          const lvl = hMatch[1].length;
+          out.push(`<h${lvl}>${formatInlineMarkdown(escapeHtml(hMatch[2]))}</h${lvl}>`);
+          continue;
+        }
+
+        const ulMatch = /^[-*・]\s+(.+)$/.exec(trimmed);
+        if (ulMatch) {
+          flushPara();
+          if (listType !== "ul") {
+            flushList();
+            listType = "ul";
+            out.push("<ul>");
+          }
+          out.push(`<li>${formatInlineMarkdown(escapeHtml(ulMatch[1]))}</li>`);
+          continue;
+        }
+
+        const olMatch = /^\d+\.\s+(.+)$/.exec(trimmed);
+        if (olMatch) {
+          flushPara();
+          if (listType !== "ol") {
+            flushList();
+            listType = "ol";
+            out.push("<ol>");
+          }
+          out.push(`<li>${formatInlineMarkdown(escapeHtml(olMatch[1]))}</li>`);
+          continue;
+        }
+
+        flushList();
+        paraBuf.push(line);
+      }
+
+      if (inCode) {
+        out.push(`<pre><code>${escapeHtml(codeBuf.join("\n"))}</code></pre>`);
+      }
+      flushPara();
+      flushList();
+      return out.join("");
+    }
+
+    function getActiveDispatch(data) {
+      const dispatches = data?.dispatches || [];
+      return dispatches.find((d) => d.status === "queued" || d.status === "dispatching" || d.status === "running") || null;
+    }
+
+    function hasActiveDispatch(data) {
+      return Boolean(getActiveDispatch(data));
+    }
+
+    function fmtConnLabel(val) {
+      const map = { idle: "待機中", running: "応答中", stopped: "停止中", error: "エラー", disconnected: "未参加" };
+      return map[val] || val || "不明";
+    }
+
+    function getMaxInputHeight() {
+      return Math.min(Math.max(Math.round(window.innerHeight * 0.27), 140), 230);
+    }
+
+    function autoResizeTextarea() {
+      const el = $("chatInput");
+      const maxH = getMaxInputHeight();
+      el.style.maxHeight = `${maxH}px`;
+      el.style.height = "auto";
+      const nextH = Math.max(64, Math.min(el.scrollHeight, maxH));
+      el.style.height = `${nextH}px`;
+    }
+
+    function openAuxPreview(item) {
+      state.auxPreview = item;
+      state.auxTab = "preview";
+      state.boardOpen = true;
+      renderMain();
+    }
+
+    function renderModelPill() {
+      const pill = $("headerModelPill");
+      const b = state.bridge;
+      const neonId = b?.neon_model || DEFAULT_NEON_MODEL;
+      const codexModel = b?.codex?.effective_model || "gpt-6.2-astra";
+      const codexEff = b?.codex?.reasoning_effort || "medium";
+      pill.innerHTML = `<span class="pill-neon">✦ ${escapeHtml(formatNeonShort(neonId))}</span><span style="opacity:.4">·</span><span class="pill-codex">🛡 ${escapeHtml(codexModel)} (${escapeHtml(codexEff)})</span><span style="opacity:.55">▾</span>`;
+    }
+
+    function renderAttachments() {
+      const strip = $("attachmentStrip");
+      const list = state.attachmentsByRoom[state.currentRoomId] || [];
+      strip.classList.toggle("has-items", list.length > 0);
+      strip.innerHTML = list
+        .map(
+          (att) => `
+            <div class="att-chip" data-testid="attachment-chip">
+              <button class="att-chip-preview" type="button" data-att-preview="${escapeHtml(att.id)}" title="クリックで右に拡大">
+                <img src="${escapeHtml(att.dataUrl)}" alt="${escapeHtml(att.name)}" />
+                <span class="att-chip-name">${escapeHtml(att.name)}</span>
+              </button>
+              <button class="att-chip-del" type="button" data-att-del="${escapeHtml(att.id)}" aria-label="添付を削除">✕</button>
+            </div>
+          `
+        )
+        .join("");
+
+      strip.querySelectorAll("[data-att-preview]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const att = list.find((a) => a.id === btn.dataset.attPreview);
+          if (att) {
+            openAuxPreview({ kind: "image", id: att.id, title: att.name, src: att.dataUrl });
+          }
+        });
+      });
+      strip.querySelectorAll("[data-att-del]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          state.attachmentsByRoom[state.currentRoomId] = list.filter((a) => a.id !== btn.dataset.attDel);
+          renderAttachments();
+        });
+      });
+    }
+
+    function addImageFiles(fileList) {
+      const files = Array.from(fileList || []).filter((f) => f && f.type && f.type.startsWith("image/"));
+      if (!files.length) return;
+      const roomId = state.currentRoomId;
+      for (const file of files) {
+        if (file.size > 10 * 1024 * 1024) {
+          showToast("10MB を超える画像は添付できません");
+          continue;
+        }
+        const reader = new FileReader();
+        reader.onload = () => {
+          const dataUrl = String(reader.result || "");
+          if (!isSafeImageSrc(dataUrl)) return;
+          const bucket = state.attachmentsByRoom[roomId] || (state.attachmentsByRoom[roomId] = []);
+          bucket.push({
+            id: `att-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+            name: file.name || "貼り付け画像.png",
+            dataUrl,
+          });
+          if (state.currentRoomId === roomId) renderAttachments();
+        };
+        reader.readAsDataURL(file);
+      }
+    }
+
+    function renderSidebar() {
+      const list = $("roomList");
+      list.innerHTML = state.rooms
+        .map((r) => {
+          const active = r.room_id === state.currentRoomId ? "active" : "";
+          const badge = r.pending_objections_count > 0 ? `<span class="room-indicator" title="Codexから指摘あり">✋</span>` : "";
+          return `
+            <button class="room-btn ${active}" data-room="${escapeHtml(r.room_id)}" data-testid="room-btn-${escapeHtml(r.room_id)}" type="button">
+              <span class="room-btn-left">
+                <span class="room-dot ${escapeHtml(r.room_id)}"></span>
+                <span>${escapeHtml(r.name)}</span>
+              </span>
+              ${badge}
+            </button>
+          `;
+        })
+        .join("");
+
+      list.querySelectorAll(".room-btn").forEach((btn) => {
+        btn.addEventListener("click", () => switchRoom(btn.dataset.room));
+      });
+
+      $("mockPill").classList.toggle("show", state.mode === "mock");
+
+      const room = state.roomData?.room;
+      const b = state.bridge;
+      let statusLabel = "🟡 未接続";
+      if (room?.stopped || room?.quota_halted) statusLabel = "🔴 停止中";
+      else if (state.mode === "mock") statusLabel = "🟠 模擬中";
+      else if (b?.sidecar?.connected && b?.neon_conversation_id) statusLabel = "🟢 接続中";
+      $("sidebarStatusText").textContent = statusLabel;
+    }
+
+    function renderComposer() {
+      const room = state.roomData?.room;
+      const roomName = room?.name || (state.currentRoomId === "room-a" ? "案件A" : "案件B");
+      const target = state.targetByRoom[state.currentRoomId] || "neon";
+      const stopped = Boolean(room?.stopped || room?.quota_halted);
+      const generating = hasActiveDispatch(state.roomData);
+
+      $("destLabel").innerHTML =
+        target === "neon"
+          ? `<span class="dest-room ${escapeHtml(state.currentRoomId)}">${escapeHtml(roomName)}</span><span>›</span><span class="dest-dots"><span class="mini-dot neon"></span><span class="mini-dot codex"></span></span><span class="dest-agent neon">会議（NEON＋Codex確認）</span>`
+          : `<span class="dest-room ${escapeHtml(state.currentRoomId)}">${escapeHtml(roomName)}</span><span>›</span><span class="dest-dots"><span class="mini-dot codex"></span></span><span class="dest-agent codex">Codexのみ</span><span class="dest-sub">（NEONは起動しません）</span>`;
+
+      $("targetNeonBtn").classList.toggle("active", target === "neon");
+      $("targetCodexBtn").classList.toggle("active", target === "codex");
+      $("inputBox").classList.toggle("dest-codex", target === "codex");
+
+      const sendBtn = $("sendBtn");
+      sendBtn.disabled = stopped;
+      // Only active response switches to '次に送る' — quiet Codex listening NEVER blocks sending.
+      if (generating) {
+        sendBtn.textContent = "次に送る";
+        sendBtn.className = "send-btn queued";
+        $("chatInput").placeholder = "続けて入力できます…（Enterで送信待ちに追加）";
+      } else {
+        sendBtn.textContent = "送信";
+        sendBtn.className = `send-btn ${target === "codex" ? "codex" : ""}`;
+        $("chatInput").placeholder = "メッセージを入力…（Enterで送信 / Shift+Enterで改行）";
+      }
+      renderAttachments();
+    }
+
+    function renderQuietReaction(artifact, reviews) {
+      if (artifact.speaker !== "neon") return "";
+      const list = reviews.filter((rv) => rv.lead_artifact_id === artifact.artifact_id);
+      if (list.length === 0) return "";
+      const latest = list[list.length - 1];
+
+      if (latest.status === "queued" || latest.status === "reviewing") {
+        // Strictly static, no animation, no ellipsis — avoids Teams typing-wait illusion
+        return `<span class="react-chip quiet-listen" data-testid="review-listening" title="裏側で静かに聞いています（そのまま次を入力できます）">👂</span>`;
+      }
+      if (latest.status === "reviewed_no_objection") {
+        const auxId = registerAuxItem({ kind: "review", id: latest.request_id, review: latest });
+        const sel = state.boardOpen && state.auxTab === "preview" && state.auxPreview?.id === latest.request_id ? "selected" : "";
+        return `<button class="react-chip nod ${sel}" type="button" data-open-aux="${auxId}" data-testid="review-ok" title="${escapeHtml(latest.summary || "うなずき（確認済）")}" aria-label="うなずき（確認済）">😌</button>`;
+      }
+      if (latest.status === "watch_silent") {
+        const auxId = registerAuxItem({ kind: "review", id: latest.request_id, review: latest });
+        const sel = state.boardOpen && state.auxTab === "preview" && state.auxPreview?.id === latest.request_id ? "selected" : "";
+        return `<button class="react-chip ${sel}" type="button" data-open-aux="${auxId}" data-testid="review-watch" title="${escapeHtml(latest.summary || "様子見（気になったメモあり）")}" aria-label="様子見（気になったメモあり）">👀</button>`;
+      }
+      if (latest.status === "insufficient_evidence") {
+        const auxId = registerAuxItem({ kind: "review", id: latest.request_id, review: latest });
+        const sel = state.boardOpen && state.auxTab === "preview" && state.auxPreview?.id === latest.request_id ? "selected" : "";
+        return `<button class="react-chip ${sel}" type="button" data-open-aux="${auxId}" data-testid="review-insufficient" title="判断材料不足（クリックで右に表示）" aria-label="判断材料不足">❓</button>`;
+      }
+      if (latest.status === "objection_raised" || latest.status === "cancelled") {
+        return "";
+      }
+      return `<span class="react-chip err" title="${escapeHtml(latest.rationale || latest.summary || "エラー")}">! 確認エラー</span>`;
+    }
+
+    function renderCodexHandupRow(artifact, reviews) {
+      if (artifact.speaker !== "neon") return "";
+      const list = reviews.filter((rv) => rv.lead_artifact_id === artifact.artifact_id);
+      if (list.length === 0) return "";
+      const latest = list[list.length - 1];
+      if (latest.status !== "objection_raised") return "";
+
+      const auxId = registerAuxItem({ kind: "review", id: latest.request_id, review: latest });
+      const selected = state.boardOpen && state.auxTab === "preview" && state.auxPreview?.id === latest.request_id;
+      const staleSuffix = latest.is_stale ? "（ひとつ前の前提への指摘）" : "";
+      const shortText = latest.summary
+        ? `✋ ${latest.summary.replace(/^✋\s*/, "")}${staleSuffix}`
+        : `✋ Codexから1件の指摘${staleSuffix}`;
+
+      return `
+        <div class="handup-row" data-testid="codex-handup-row" data-lead-artifact="${escapeHtml(artifact.artifact_id)}">
+          <div class="avatar codex" title="Codex">${ICONS.codex}</div>
+          <div class="handup-card ${selected ? "selected" : ""}">
+            <button class="handup-bar" type="button" data-open-aux="${auxId}" data-testid="handup-toggle">
+              <span>${escapeHtml(shortText)}${latest.is_simulated ? ` <span class="subtle-tag">模擬</span>` : ""}</span>
+              <span style="font-size:11px;color:var(--text-2);flex-shrink:0;">${selected ? "表示中" : "詳しく →"}</span>
+            </button>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderMain() {
+      const data = state.roomData;
+      if (!data) return;
+      const { room, memos, uncommitted_memos, snapshots, board, dispatches, artifacts, reviews } = data;
+      state.auxItems = {};
+
+      const nameEl = $("headerRoomName");
+      nameEl.textContent = room.name;
+      nameEl.className = `header-room-name ${room.room_id}`;
+      $("headerGoal").textContent = room.goal || "";
+      renderModelPill();
+
+      const stopped = Boolean(room.stopped || room.quota_halted);
+      const uiHeld = Boolean(room.ui_disconnected_hold);
+      const halted = stopped || uiHeld;
+      $("stopBtn").style.display = stopped ? "none" : "inline-block";
+      $("resumeBtn").style.display = halted ? "inline-block" : "none";
+      $("haltBanner").classList.toggle("show", halted);
+      if (halted) {
+        $("haltReasonText").textContent = room.quota_halted
+          ? "枠不足のため停止しました。別有料経路へ自動移行しません。"
+          : stopped
+            ? "この部屋は停止中です。新規のAI起動・自動確認は行いません。"
+            : "画面の接続が一時的に切れたため自動確認を保留中です。「再開」で続けられます。";
+      }
+
+      const itemCount = board?.items?.length || 0;
+      $("toggleBoardBtn").textContent = itemCount > 0 ? `決まったこと (${itemCount})` : "決まったこと";
+      const decidedIds = new Set((board?.items || []).map((it) => it.artifact_id));
+
+      const timeline = $("timeline");
+      const inner = $("timelineInner");
+      const wasNearBottom = timeline.scrollHeight - timeline.scrollTop - timeline.clientHeight < 90;
+      const prevCount = state.lastItemCountByRoom[room.room_id] ?? -1;
+      const curCount = snapshots.length + artifacts.length + uncommitted_memos.length;
+
+      const parts = [];
+      if (snapshots.length === 0 && uncommitted_memos.length === 0) {
+        parts.push(`
+          <div class="empty-state">
+            <h2>${escapeHtml(room.name)}</h2>
+            <p>Owner・NEON・Codex がひとつの流れで話す会議画面です。<br/>下の入力欄からそのまま話しかけられます。</p>
+          </div>
+        `);
+      }
+
+      for (const snap of snapshots) {
+        const snapMemos = memos.filter((m) => m.committed_in_revision === snap.context_revision);
+        const ownerRaw = snapMemos.length ? snapMemos.map((m) => m.text).join("\n") : snap.combined_text;
+        const ownerParsed = extractMediaAndDiagrams(ownerRaw);
+        const ownerChips = ownerParsed.images
+          .map((img) => {
+            const aid = registerAuxItem({ kind: "image", id: `owner-img-${snap.context_revision}-${img.alt}`, title: img.alt, src: img.src });
+            return `<button class="ref-chip" type="button" data-open-aux="${aid}" data-testid="timeline-media-chip"><img src="${escapeHtml(img.src)}" alt="${escapeHtml(img.alt)}" />🖼 ${escapeHtml(img.alt)}</button>`;
+          })
+          .join("");
+        const targetHint = snap.target === "codex" ? `<span class="speaker-sub">→ Codexのみ</span>` : "";
+
+        parts.push(`
+          <div class="msg-row" data-testid="owner-turn" data-speaker="owner">
+            <div class="avatar owner" title="Owner">${ICONS.owner}</div>
+            <div class="msg-card owner">
+              <div class="msg-head">
+                <span class="msg-head-left">
+                  <span class="speaker-owner">Owner</span>
+                  ${targetHint}
+                </span>
+              </div>
+              ${ownerParsed.cleanText ? `<div class="markdown-body">${renderMarkdown(ownerParsed.cleanText)}</div>` : ""}
+              ${ownerChips ? `<div class="ref-chips">${ownerChips}</div>` : ""}
+            </div>
+          </div>
+        `);
+
+        const snapDispatches = dispatches.filter((d) => d.context_revision === snap.context_revision);
+        for (const disp of snapDispatches) {
+          const matchedArtifacts = artifacts.filter((a) => a.dispatch_id === disp.dispatch_id);
+          if (matchedArtifacts.length === 0) {
+            if (disp.status === "queued" || disp.status === "dispatching" || disp.status === "running") {
+              const isCodex = disp.target === "codex";
+              const who = isCodex ? "Codex" : "NEON";
+              parts.push(`
+                <div class="inflight-row ${isCodex ? "codex" : ""}" data-testid="inflight-row">
+                  <span class="pen-bob">✐</span>
+                  <span>${who}が応答中…（続けて入力できます）</span>
+                </div>
+              `);
+            } else if (disp.status === "failed" || disp.status === "delivery_unknown") {
+              parts.push(`
+                <div class="stale-notice" style="color:#fca5a5;border-left-color:#f87171;">
+                  配送エラー: ${escapeHtml(disp.error || disp.status)}
+                </div>
+              `);
+            }
+          }
+
+          for (const art of matchedArtifacts) {
+            const isCodex = art.speaker === "codex";
+            const roleClass = isCodex ? "codex" : "neon";
+            const notices = [];
+            if (art.is_stale) notices.push("⚠ ひとつ前の前提での回答です（決まったことは自動で書き換えません）");
+            if (art.arrived_after_stop) notices.push("停止後に届いた回答です");
+
+            const parsed = extractMediaAndDiagrams(art.content);
+            const split = splitLeadAndRest(parsed.cleanText);
+            const isInlineOpen = state.inlineExpanded.has(art.artifact_id);
+            const isSelected = state.boardOpen && state.auxTab === "preview" && state.auxPreview?.id === art.artifact_id;
+
+            const turnAuxId = registerAuxItem({
+              kind: "turn",
+              id: art.artifact_id,
+              artifact: art,
+              images: parsed.images,
+              diagrams: parsed.diagrams,
+            });
+
+            const chipItems = [];
+            parsed.images.forEach((img) => {
+              const imgAuxId = registerAuxItem({ kind: "image", id: `${art.artifact_id}-img-${img.alt}`, title: img.alt, src: img.src });
+              chipItems.push(`<button class="ref-chip" type="button" data-open-aux="${imgAuxId}" data-testid="timeline-media-chip"><img src="${escapeHtml(img.src)}" alt="${escapeHtml(img.alt)}" />🖼 ${escapeHtml(img.alt)}</button>`);
+            });
+            parsed.diagrams.forEach((code, idx) => {
+              const diagAuxId = registerAuxItem({ kind: "diagram", id: `${art.artifact_id}-diag-${idx}`, title: "図解（Mermaid）", code });
+              chipItems.push(`<button class="ref-chip" type="button" data-open-aux="${diagAuxId}" data-testid="timeline-mermaid-chip">◇ 図を見る</button>`);
+            });
+
+            const quietReaction = renderQuietReaction(art, reviews);
+            const handupRow = renderCodexHandupRow(art, reviews);
+
+            parts.push(`
+              <article class="msg-row" data-testid="artifact-card" data-speaker="${escapeHtml(art.speaker)}" data-stale="${art.is_stale ? "true" : "false"}">
+                <div class="avatar ${roleClass}" title="${isCodex ? "Codex" : "NEON"}">${isCodex ? ICONS.codex : ICONS.neon}</div>
+                <div class="msg-card ${roleClass} selectable ${isSelected ? "selected" : ""}" data-select-card="${turnAuxId}">
+                  <div class="msg-head">
+                    <span class="msg-head-left">
+                      <span class="speaker-${roleClass}">${isCodex ? "Codex" : "NEON"}</span>
+                      ${isCodex ? `<span class="speaker-sub">単独回答</span>` : ""}
+                      ${art.is_simulated ? `<span class="subtle-tag">模擬</span>` : ""}
+                      ${decidedIds.has(art.artifact_id) ? `<span class="decided-pill">📌 決定済</span>` : ""}
+                    </span>
+                  </div>
+                  ${notices.length ? `<div class="stale-notice" data-testid="stale-notice">${escapeHtml(notices.join(" ／ "))}</div>` : ""}
+                  <div class="markdown-body" data-testid="artifact-body">${renderMarkdown(split.lead)}</div>
+                  ${chipItems.length ? `<div class="ref-chips">${chipItems.join("")}</div>` : ""}
+                  ${
+                    isInlineOpen && split.hasMore
+                      ? `<div class="inline-full-body markdown-body" data-testid="inline-rest-body">${renderMarkdown(split.rest)}</div>`
+                      : ""
+                  }
+                  <div class="msg-footer">
+                    <div class="footer-left">
+                      ${quietReaction}
+                      ${split.hasMore ? `<button class="text-link" type="button" data-toggle-inline="${escapeHtml(art.artifact_id)}" data-testid="read-more-btn">${isInlineOpen ? "折りたたむ ▴" : "続きを読む ▾"}</button>` : ""}
+                    </div>
+                    <div class="footer-right">
+                      <button class="subtle-action" type="button" data-adopt-artifact="${escapeHtml(art.artifact_id)}" data-stale="${art.is_stale ? "1" : "0"}" data-testid="adopt-btn">決定に残す</button>
+                    </div>
+                  </div>
+                </div>
+              </article>
+              ${handupRow}
+            `);
+          }
+        }
+      }
+
+      if (uncommitted_memos.length > 0) {
+        if (room.active_context_revision > 0) {
+          parts.push(`<div class="read-boundary" data-testid="read-boundary"><span>ここまでは AI が読んでいます</span></div>`);
+        }
+        const canSendQueued = !stopped && !hasActiveDispatch(data);
+        parts.push(`
+          <section class="queued-box" data-testid="followup-box">
+            <div class="queued-header">
+              <span>送信待ち（${uncommitted_memos.length}件）</span>
+              ${
+                canSendQueued
+                  ? `<button class="btn" id="sendFollowupsBtn" data-testid="send-followups-btn" type="button" style="padding:3px 10px;font-size:11.5px;">まとめて送信</button>`
+                  : `<span style="font-weight:400;color:var(--text-2);">${stopped ? "停止中" : "応答完了後にまとめて送信できます"}</span>`
+              }
+            </div>
+            ${uncommitted_memos.map((m) => `<div class="queued-item">${escapeHtml(m.text)}</div>`).join("")}
+          </section>
+        `);
+      }
+
+      inner.innerHTML = parts.join("");
+
+      if (prevCount === -1 || (curCount > prevCount && wasNearBottom)) {
+        timeline.scrollTop = timeline.scrollHeight;
+      }
+      state.lastItemCountByRoom[room.room_id] = curCount;
+
+      inner.querySelectorAll("[data-toggle-inline]").forEach((btn) => {
+        btn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          const aid = btn.dataset.toggleInline;
+          if (state.inlineExpanded.has(aid)) state.inlineExpanded.delete(aid);
+          else state.inlineExpanded.add(aid);
+          renderMain();
+        });
+      });
+
+      inner.querySelectorAll("[data-select-card]").forEach((card) => {
+        card.addEventListener("click", (e) => {
+          if (e.target.closest("button")) return;
+          const item = state.auxItems[card.dataset.selectCard];
+          if (item) openAuxPreview(item);
+        });
+      });
+
+      inner.querySelectorAll("[data-open-aux]").forEach((btn) => {
+        btn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          const item = state.auxItems[btn.dataset.openAux];
+          if (item) openAuxPreview(item);
+        });
+      });
+
+      inner.querySelectorAll("[data-adopt-artifact]").forEach((btn) => {
+        btn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          adoptArtifact(btn.dataset.adoptArtifact, btn.dataset.stale === "1");
+        });
+      });
+
+      const sendFollowupsBtn = $("sendFollowupsBtn");
+      if (sendFollowupsBtn) {
+        sendFollowupsBtn.addEventListener("click", () => sendCommitted(null));
+      }
+
+      renderDrawer();
+      renderSettingsModal();
+      renderComposer();
+    }
+
+    function renderReviewDetail(rv) {
+      const snap = rv.scene_snapshot || null;
+      const isObj = rv.status === "objection_raised";
+      const isWatch = rv.status === "watch_silent";
+      const isInsuff = rv.status === "insufficient_evidence";
+      const icon = isObj ? "✋" : isWatch ? "👀" : isInsuff ? "❓" : "😌";
+      const titleText = isObj
+        ? (rv.summary || "Codex からの指摘")
+        : isWatch
+        ? "様子見（この場では発言せず）"
+        : isInsuff
+        ? "判断材料不足"
+        : "うなずき（確認済）";
+
+      const reeval = snap?.re_evaluation || {};
+      const priorMeta = PRIOR_LABELS[reeval.prior_status] || {
+        text: isObj ? "指摘" : isWatch ? "様子見" : "確認済",
+        cls: isObj ? "raised" : isWatch ? "watch" : "resolved",
+      };
+      const nowBoxCls = isObj ? "raised" : isWatch ? "" : "resolved";
+
+      const sc = snap?.scene_context || {};
+      const st = snap?.self_stance || {};
+      const phaseLabel = PHASE_LABELS[sc.phase] || "";
+      const evList = (rv.evidence || []).map((e) => `<li>${escapeHtml(e)}</li>`).join("");
+      const asList = (rv.assumptions || []).map((a) => `<li>${escapeHtml(a)}</li>`).join("");
+
+      const hasOrigin = Boolean(sc.focus || st.why_silent_or_speak || st.private_concern || st.trigger_hint);
+
+      return `
+        <div class="panel-kicker">${isObj ? "Codex の指摘" : isWatch ? "Codex の様子見メモ" : "Codex の確認メモ"}</div>
+        <div class="panel-card" style="border-color:${isObj ? "rgba(251,191,36,0.36)" : isWatch ? "rgba(192,132,252,0.36)" : "rgba(52,211,153,0.32)"};">
+          <h3 style="color:${isObj ? "#fde68a" : isWatch ? "#e9d5ff" : "#6ee7b7"};">${icon} ${escapeHtml(titleText)}</h3>
+          ${rv.is_stale ? `<div class="stale-notice">ひとつ前の前提への確認です</div>` : ""}
+
+          <div class="layer-box now ${nowBoxCls}">
+            <div class="layer-title">
+              <span>今の見立て</span>
+              <span class="tag-chip ${priorMeta.cls}">${escapeHtml(priorMeta.text)}</span>
+            </div>
+            ${rv.summary && !isObj ? `<div style="color:var(--text-0);font-weight:600;">${escapeHtml(rv.summary)}</div>` : ""}
+            <div style="color:var(--text-0);">${escapeHtml(rv.rationale || "(詳細なし)")}</div>
+            ${reeval.diff_from_prior ? `<div style="color:var(--text-1);font-size:12px;margin-top:2px;">${escapeHtml(reeval.diff_from_prior)}</div>` : ""}
+          </div>
+
+          ${
+            hasOrigin
+              ? `<div class="layer-box origin">
+                  <div class="layer-title">
+                    <span style="color:#e9d5ff;">当時のメモ</span>
+                    <span style="color:var(--text-2);font-weight:500;">${escapeHtml(phaseLabel ? `r${rv.context_revision}・${phaseLabel}` : `r${rv.context_revision}`)}</span>
+                  </div>
+                  <div class="kv-list">
+                    ${sc.focus ? `<div><strong>見えていたこと</strong>${escapeHtml(sc.focus)}</div>` : ""}
+                    ${st.why_silent_or_speak ? `<div><strong>この場での判断</strong>${escapeHtml(st.why_silent_or_speak)}</div>` : ""}
+                    ${st.private_concern ? `<div><strong>気になった点</strong>${escapeHtml(st.private_concern)}</div>` : ""}
+                    ${st.trigger_hint ? `<div><strong>次に動く目安</strong>${escapeHtml(st.trigger_hint)}</div>` : ""}
+                  </div>
+                </div>`
+              : ""
+          }
+
+          ${rv.target_claim ? `<div class="panel-kicker" style="margin-top:2px;">対象の発言</div><p>${escapeHtml(rv.target_claim)}</p>` : ""}
+          ${evList ? `<div class="panel-kicker" style="margin-top:2px;">根拠</div><ul>${evList}</ul>` : ""}
+          ${asList ? `<div class="panel-kicker" style="margin-top:2px;">未確認の前提</div><ul>${asList}</ul>` : ""}
+        </div>
+      `;
+    }
+
+    function renderDrawer() {
+      const drawer = $("boardDrawer");
+      drawer.classList.toggle("open", state.boardOpen);
+      drawer.setAttribute("aria-hidden", String(!state.boardOpen));
+      $("toggleBoardBtn").classList.toggle("active", state.boardOpen && state.auxTab === "board");
+
+      $("tabPreviewBtn").classList.toggle("active", state.auxTab === "preview");
+      $("tabBoardBtn").classList.toggle("active", state.auxTab === "board");
+      $("previewPanelBody").style.display = state.auxTab === "preview" ? "flex" : "none";
+      $("boardPanelBody").style.display = state.auxTab === "board" ? "flex" : "none";
+
+      const data = state.roomData;
+      if (data) {
+        const { room, board } = data;
+        const count = board?.items?.length || 0;
+        $("tabBoardBtn").textContent = count > 0 ? `決まったこと (${count})` : "決まったこと";
+        $("boardTitle").textContent = `決まったこと（${room.name} / Owner が残した内容のみ）`;
+        $("boardItems").innerHTML =
+          board.items && board.items.length
+            ? board.items
+                .map(
+                  (it) => `
+                    <div class="board-item">
+                      <div class="board-item-title">${escapeHtml(it.title)}</div>
+                      <div class="markdown-body" style="font-size:12.5px;">${renderMarkdown(it.content, { inlineMedia: true })}</div>
+                    </div>
+                  `
+                )
+                .join("")
+            : `<div style="font-size:12.5px;color:var(--text-2);">まだ残された項目はありません。回答の「決定に残す」から追加できます。</div>`;
+
+        $("constraintsList").innerHTML = (room.constraints || [])
+          .map((c) => `<div class="constraint-line">${escapeHtml(c)}</div>`)
+          .join("");
+      }
+
+      const previewBody = $("previewPanelBody");
+      const pv = state.auxPreview;
+      if (!pv) {
+        previewBody.innerHTML = `<div style="font-size:12.5px;color:var(--text-2);">発言やリアクション（👀 / 😌 / ✋）、画像・図をクリックすると、ここに全文や裏メモが表示されます。</div>`;
+      } else if (pv.kind === "image") {
+        previewBody.innerHTML = `
+          <div class="panel-kicker">添付画像</div>
+          <div class="panel-card">
+            <h3>🖼 ${escapeHtml(pv.title || "画像")}</h3>
+            <img class="aux-preview-image" src="${escapeHtml(pv.src)}" alt="${escapeHtml(pv.title || "画像")}" />
+          </div>
+        `;
+      } else if (pv.kind === "diagram") {
+        previewBody.innerHTML = `
+          <div class="panel-kicker">図解</div>
+          <div class="panel-card">
+            <h3>◇ ${escapeHtml(pv.title || "図解")}</h3>
+            <div class="aux-preview-code">${escapeHtml(pv.code || "")}</div>
+          </div>
+        `;
+      } else if (pv.kind === "review" && pv.review) {
+        // Re-fetch freshest review from current roomData if present
+        const liveRev = (state.roomData?.reviews || []).find((r) => r.request_id === pv.review.request_id) || pv.review;
+        previewBody.innerHTML = renderReviewDetail(liveRev);
+      } else if (pv.kind === "turn" && pv.artifact) {
+        const art = (state.roomData?.artifacts || []).find((a) => a.artifact_id === pv.artifact.artifact_id) || pv.artifact;
+        const parsed = extractMediaAndDiagrams(art.content);
+        previewBody.innerHTML = `
+          <div class="panel-kicker">${art.speaker === "codex" ? "Codex の回答全文" : "NEON の回答全文"}</div>
+          <div class="panel-card">
+            ${art.is_stale ? `<div class="stale-notice">⚠ ひとつ前の前提での回答です</div>` : ""}
+            <div class="markdown-body">${renderMarkdown(parsed.cleanText)}</div>
+            <div style="display:flex;justify-content:flex-end;margin-top:4px;">
+              <button class="btn btn-ok-soft" type="button" id="panelAdoptBtn">決まったことに残す</button>
+            </div>
+          </div>
+          ${parsed.images.map((img) => `<div class="panel-card"><div class="panel-kicker">関連画像</div><img class="aux-preview-image" src="${escapeHtml(img.src)}" alt="${escapeHtml(img.alt)}" /></div>`).join("")}
+          ${parsed.diagrams.map((code) => `<div class="panel-card"><div class="panel-kicker">図解（Mermaid）</div><div class="aux-preview-code">${escapeHtml(code)}</div></div>`).join("")}
+        `;
+        const pBtn = $("panelAdoptBtn");
+        if (pBtn) pBtn.addEventListener("click", () => adoptArtifact(art.artifact_id, Boolean(art.is_stale)));
+      }
+    }
+
+    function ensureModelSelectors() {
+      const cat = state.bridge?.model_catalog;
+      const neonModels = cat?.neon_models || FALLBACK_NEON_MODELS;
+      const neonEfforts = cat?.neon_efforts || FALLBACK_NEON_EFFORTS;
+      const codexModels = cat?.codex_models || FALLBACK_CODEX_MODELS;
+      const codexEfforts = cat?.codex_efforts || FALLBACK_CODEX_EFFORTS;
+      const codexDef = cat?.codex_defaults?.default_model || "gpt-6.2-astra";
+
+      if (!state.modelSelectorsBuilt) {
+        $("neonModelSelect").innerHTML = neonModels
+          .map((m) => `<option value="${escapeHtml(m.id)}">${escapeHtml(m.label)}</option>`)
+          .join("");
+        $("neonEffortSelect").innerHTML = neonEfforts
+          .map((e) => `<option value="${escapeHtml(e.id)}">${escapeHtml(e.label)}</option>`)
+          .join("");
+        $("codexModelSelect").innerHTML = codexModels
+          .map((m) => {
+            const lbl = m.id === "" ? `ローカル既定（${codexDef}）` : m.label;
+            return `<option value="${escapeHtml(m.id)}">${escapeHtml(lbl)}</option>`;
+          })
+          .join("");
+        $("codexEffortSelect").innerHTML = codexEfforts
+          .map((e) => `<option value="${escapeHtml(e.id)}">${escapeHtml(e.label)}</option>`)
+          .join("");
+        state.modelSelectorsBuilt = true;
+      }
+
+      const b = state.bridge;
+      const activeNeon = state.pendingNeonModel || b?.neon_model || DEFAULT_NEON_MODEL;
+      const parsedNeon = parseNeonModelId(activeNeon);
+      if ($("neonModelSelect").value !== parsedNeon.base) $("neonModelSelect").value = parsedNeon.base;
+      if ($("neonEffortSelect").value !== parsedNeon.effort) $("neonEffortSelect").value = parsedNeon.effort;
+      const entry = neonModels.find((m) => m.id === parsedNeon.base);
+      $("neonEffortSelect").disabled = Boolean(entry && !entry.supports_effort);
+
+      const curCodexModel = b?.codex?.model ?? "";
+      const curCodexEffort = b?.codex?.reasoning_effort || "medium";
+      if ($("codexModelSelect").value !== curCodexModel) $("codexModelSelect").value = curCodexModel;
+      if ($("codexEffortSelect").value !== curCodexEffort) $("codexEffortSelect").value = curCodexEffort;
+    }
+
+    function renderSettingsModal() {
+      $("settingsModal").classList.toggle("open", state.settingsOpen);
+      $("settingsModal").setAttribute("aria-hidden", String(!state.settingsOpen));
+      ensureModelSelectors();
+
+      const b = state.bridge;
+      const room = state.roomData?.room;
+      const conn = room?.connection_state || {};
+
+      const neonStateText = fmtConnLabel(conn.neon || (b?.neon_conversation_id ? "idle" : "disconnected"));
+      const sidecarText = b?.sidecar?.connected ? "Sidecar稼働中" : "Sidecar未接続";
+      $("connNeonVal").textContent = `${neonStateText} / ${sidecarText}`;
+      $("defaultModelLabel").textContent = `現行: ${formatNeonShort(b?.neon_model || DEFAULT_NEON_MODEL)}`;
+      $("connCodexVal").textContent = fmtConnLabel(conn.codex || (b?.codex?.available ? "idle" : "error"));
+      $("convIdVal").textContent = b?.neon_conversation_id
+        ? `会話ID: ${b.neon_conversation_id}`
+        : b?.join_pending
+        ? "参加リクエスト中…"
+        : "会話ID: 未参加";
+      $("joinNeonBtn").disabled = Boolean(b?.join_pending);
+
+      const roomTid = b?.codex_threads?.[state.currentRoomId];
+      $("codexThreadLabel").textContent = roomTid
+        ? `この部屋の継続記憶: ${roomTid}`
+        : "この部屋の継続記憶: 次回確認で開始";
+
+      $("modeLiveBtn").classList.toggle("active", state.mode === "live");
+      $("modeMockBtn").classList.toggle("active", state.mode === "mock");
+
+      if (room) {
+        $("internalStatsLine").textContent =
+          `部屋: ${room.room_id} / 入力版 r${room.active_context_revision} / 決定版 b${room.board_revision} / 自動確認 ${room.auto_review_count}/${room.max_auto_reviews}`;
+      }
+      const events = state.roomData?.audit_events || [];
+      $("auditList").innerHTML = events
+        .slice(-25)
+        .reverse()
+        .map(
+          (ev) => `
+            <div class="audit-row">
+              <strong style="color:var(--text-1);">${escapeHtml(ev.event_type)}</strong>
+              <div>${escapeHtml(JSON.stringify(ev.payload || {}))}</div>
+            </div>
+          `
+        )
+        .join("");
+    }
+
+    async function refreshAll(forceRender = false) {
+      try {
+        const [globalState, roomData] = await Promise.all([
+          api("GET", "/api/state"),
+          api("GET", `/api/rooms/${state.currentRoomId}`),
+        ]);
+        state.rooms = globalState.rooms || [];
+        state.bridge = globalState.bridge || null;
+        if (globalState.server_instance_id) {
+          if (state.serverInstanceId && state.serverInstanceId !== globalState.server_instance_id) {
+            if (!state.ownerAuthExpiredNotified) {
+              state.ownerAuthExpiredNotified = true;
+              showToast("サーバー再起動により Owner 認証が切れました。起動時の Owner URL から開き直してください。");
+            }
+          }
+          state.serverInstanceId = globalState.server_instance_id;
+        }
+        if (OWNER_TOKEN && globalState.owner_authenticated === false && !state.ownerAuthExpiredNotified) {
+          state.ownerAuthExpiredNotified = true;
+          showToast("Owner 認証が失効しました。起動時の Owner URL から開き直してください。");
+        }
+        if (!state.settingsOpen && state.bridge?.neon_model) {
+          state.pendingNeonModel = state.bridge.neon_model;
+        }
+        state.roomData = roomData;
+
+        const sig = JSON.stringify({
+          rooms: state.rooms,
+          bridge: state.bridge,
+          roomData: state.roomData,
+          mode: state.mode,
+          roomId: state.currentRoomId,
+          boardOpen: state.boardOpen,
+          auxTab: state.auxTab,
+          auxPreviewId: state.auxPreview?.id || null,
+          settingsOpen: state.settingsOpen,
+          inlineExpanded: Array.from(state.inlineExpanded),
+        });
+        if (forceRender || sig !== state.lastRenderedSignature) {
+          state.lastRenderedSignature = sig;
+          renderSidebar();
+          renderMain();
+        }
+      } catch (err) {
+        console.error(err);
+      }
+    }
+
+    function switchRoom(roomId) {
+      if (roomId === state.currentRoomId) return;
+      state.draftInputByRoom[state.currentRoomId] = $("chatInput").value;
+      state.currentRoomId = roomId;
+      $("chatInput").value = state.draftInputByRoom[roomId] || "";
+      state.auxPreview = null;
+      if (state.auxTab === "preview") state.boardOpen = false;
+      autoResizeTextarea();
+      state.lastRenderedSignature = "";
+      refreshAll(true);
+    }
+
+    async function buildMessageWithUploads(roomId, text) {
+      const pendingAtts = state.attachmentsByRoom[roomId] || [];
+      const mdImages = [];
+      for (const att of pendingAtts) {
+        const uploaded = await api("POST", "/api/uploads", { name: att.name, data_url: att.dataUrl });
+        const safeName = String(att.name || "画像").replace(/[\[\]()]/g, "");
+        mdImages.push(`![${safeName}](${uploaded.url})`);
+      }
+      const chunks = [];
+      if (text) chunks.push(text);
+      if (mdImages.length) chunks.push(mdImages.join("\n"));
+      return chunks.join("\n\n").trim();
+    }
+
+    async function sendCommitted(extraText) {
+      const roomId = state.currentRoomId;
+      const target = state.targetByRoom[roomId] || "neon";
+      const uncommitted = state.roomData?.uncommitted_memos?.length || 0;
+      const hasAtts = (state.attachmentsByRoom[roomId] || []).length > 0;
+      if (!extraText && !hasAtts && uncommitted === 0) return;
+
+      if (target === "neon" && state.mode === "live" && !state.bridge?.neon_conversation_id) {
+        showToast("左下の ⚙ 設定から「決まったことを引き継いで参加」を実行してください");
+        return;
+      }
+      try {
+        const composed = extraText || hasAtts ? await buildMessageWithUploads(roomId, extraText || "") : null;
+        const res = await api("POST", `/api/rooms/${roomId}/send`, {
+          target,
+          extra_text: composed || null,
+          is_simulated: state.mode === "mock",
+        });
+        if (!res.ok) {
+          showToast(`送信できません: ${res.reason}`);
+          return;
+        }
+        $("chatInput").value = "";
+        state.draftInputByRoom[roomId] = "";
+        state.attachmentsByRoom[roomId] = [];
+        autoResizeTextarea();
+        await refreshAll(true);
+      } catch (err) {
+        showToast(`送信エラー: ${err.message}`);
+      }
+    }
+
+    async function handleSubmit() {
+      const roomId = state.currentRoomId;
+      const room = state.roomData?.room;
+      if (room?.stopped || room?.quota_halted) {
+        showToast("停止中のため送信できません");
+        return;
+      }
+      const input = $("chatInput");
+      const text = input.value.trim();
+      const hasAtts = (state.attachmentsByRoom[roomId] || []).length > 0;
+      const generating = hasActiveDispatch(state.roomData);
+
+      if (generating) {
+        if (!text && !hasAtts) return;
+        try {
+          const composed = await buildMessageWithUploads(roomId, text);
+          await api("POST", `/api/rooms/${roomId}/memos`, { text: composed });
+          input.value = "";
+          state.draftInputByRoom[roomId] = "";
+          state.attachmentsByRoom[roomId] = [];
+          autoResizeTextarea();
+          showToast("送信待ちに追加しました（応答完了後にまとめて送信できます）");
+          await refreshAll(true);
+        } catch (err) {
+          showToast(`追加エラー: ${err.message}`);
+        }
+        return;
+      }
+      await sendCommitted(text || null);
+    }
+
+    async function adoptArtifact(artifactId, isStale) {
+      const art = (state.roomData?.artifacts || []).find((a) => a.artifact_id === artifactId);
+      if (!art) return;
+      let allowStale = false;
+      if (isStale) {
+        allowStale = window.confirm(
+          "この回答はひとつ前の前提に基づいています。いまの『決まったこと』へ追加してもよろしいですか？"
+        );
+        if (!allowStale) return;
+      }
+      const title = window.prompt("決まったことのタイトル", `決定事項 (${state.roomData.room.name})`);
+      if (title === null) return;
+      try {
+        const res = await api("POST", `/api/rooms/${state.currentRoomId}/adopt`, {
+          artifact_id: artifactId,
+          title: title.trim() || "決定事項",
+          content: art.content,
+          expected_board_revision: state.roomData.board.board_revision,
+          allow_stale: allowStale,
+        });
+        if (!res.ok) {
+          showToast(`追加できませんでした: ${res.reason}`);
+        } else {
+          showToast("『決まったこと』に残しました");
+          state.auxTab = "board";
+          state.boardOpen = true;
+        }
+        await refreshAll(true);
+      } catch (err) {
+        showToast(`追加エラー: ${err.message}`);
+      }
+    }
+
+    // Input, IME-safe Enter, auto-grow, paste & drag-drop image handling
+    const chatInput = $("chatInput");
+    chatInput.addEventListener("compositionstart", () => { state.isComposing = true; });
+    chatInput.addEventListener("compositionend", () => { state.isComposing = false; });
+    chatInput.addEventListener("input", () => {
+      state.draftInputByRoom[state.currentRoomId] = chatInput.value;
+      autoResizeTextarea();
+    });
+    chatInput.addEventListener("keydown", (e) => {
+      if (e.isComposing || state.isComposing || e.keyCode === 229) return;
+      if (e.key === "Enter" && !e.shiftKey) {
+        e.preventDefault();
+        handleSubmit();
+      }
+    });
+    chatInput.addEventListener("paste", (e) => {
+      const items = Array.from(e.clipboardData?.items || []);
+      const imgFiles = items.filter((it) => it.type.startsWith("image/")).map((it) => it.getAsFile()).filter(Boolean);
+      if (imgFiles.length) addImageFiles(imgFiles);
+    });
+    window.addEventListener("resize", autoResizeTextarea);
+
+    $("attachImageBtn").addEventListener("click", () => $("imageFileInput").click());
+    $("imageFileInput").addEventListener("change", (e) => {
+      addImageFiles(e.target.files);
+      e.target.value = "";
+    });
+    const inputBox = $("inputBox");
+    inputBox.addEventListener("dragover", (e) => { e.preventDefault(); inputBox.classList.add("drag-over"); });
+    inputBox.addEventListener("dragleave", () => inputBox.classList.remove("drag-over"));
+    inputBox.addEventListener("drop", (e) => {
+      e.preventDefault();
+      inputBox.classList.remove("drag-over");
+      addImageFiles(e.dataTransfer?.files);
+    });
+
+    $("sendBtn").addEventListener("click", handleSubmit);
+
+    // Target toggle
+    $("targetNeonBtn").addEventListener("click", () => { state.targetByRoom[state.currentRoomId] = "neon"; renderComposer(); });
+    $("targetCodexBtn").addEventListener("click", () => { state.targetByRoom[state.currentRoomId] = "codex"; renderComposer(); });
+
+    // Stop / Resume
+    $("stopBtn").addEventListener("click", async () => {
+      await api("POST", `/api/rooms/${state.currentRoomId}/stop`, { reason: "owner_stop" });
+      showToast("停止しました（新規起動は行いません）");
+      await refreshAll(true);
+    });
+    const resumeHandler = async () => {
+      try {
+        await api("POST", `/api/rooms/${state.currentRoomId}/resume`, {});
+        showToast("会議を再開しました");
+        await refreshAll(true);
+      } catch (err) {
+        showToast(`再開エラー: ${err.message}`);
+      }
+    };
+    $("resumeBtn").addEventListener("click", resumeHandler);
+    $("haltResumeBtn").addEventListener("click", resumeHandler);
+
+    // Right panel toggle & tabs
+    $("toggleBoardBtn").addEventListener("click", () => {
+      if (state.boardOpen && state.auxTab === "board") {
+        state.boardOpen = false;
+      } else {
+        state.auxTab = "board";
+        state.boardOpen = true;
+      }
+      renderMain();
+    });
+    $("tabBoardBtn").addEventListener("click", () => { state.auxTab = "board"; state.boardOpen = true; renderMain(); });
+    $("tabPreviewBtn").addEventListener("click", () => { state.auxTab = "preview"; state.boardOpen = true; renderMain(); });
+    $("closeBoardBtn").addEventListener("click", () => { state.boardOpen = false; renderMain(); });
+
+    // Settings modal open/close
+    const openSettings = () => { state.settingsOpen = true; renderSettingsModal(); };
+    const closeSettings = () => { state.settingsOpen = false; renderSettingsModal(); };
+    $("openSettingsBtn").addEventListener("click", openSettings);
+    $("headerModelPill").addEventListener("click", openSettings);
+    $("closeSettingsBtn").addEventListener("click", closeSettings);
+    $("settingsModal").addEventListener("click", (e) => { if (e.target === $("settingsModal")) closeSettings(); });
+    document.addEventListener("keydown", (e) => { if (e.key === "Escape" && state.settingsOpen) closeSettings(); });
+
+    // Model selectors
+    const onNeonSelectChange = () => {
+      state.pendingNeonModel = composeNeonModelId($("neonModelSelect").value, $("neonEffortSelect").value);
+      ensureModelSelectors();
+      showToast(`NEON 予定設定: ${formatNeonShort(state.pendingNeonModel)}（「再参加」で反映）`);
+    };
+    $("neonModelSelect").addEventListener("change", onNeonSelectChange);
+    $("neonEffortSelect").addEventListener("change", onNeonSelectChange);
+
+    const saveCodexModelSettings = async () => {
+      try {
+        const res = await api("POST", "/api/settings/models", {
+          codex_model: $("codexModelSelect").value,
+          codex_effort: $("codexEffortSelect").value,
+        });
+        state.bridge = res.bridge || state.bridge;
+        renderModelPill();
+        renderSettingsModal();
+        showToast("Codex のモデル設定を保存しました（次ターンから即時反映）");
+      } catch (err) {
+        showToast(`設定エラー: ${err.message}`);
+      }
+    };
+    $("codexModelSelect").addEventListener("change", saveCodexModelSettings);
+    $("codexEffortSelect").addEventListener("change", saveCodexModelSettings);
+
+    $("resetCodexThreadBtn").addEventListener("click", async () => {
+      try {
+        const res = await api("POST", "/api/settings/models", { reset_codex_thread_room: state.currentRoomId });
+        state.bridge = res.bridge || state.bridge;
+        renderSettingsModal();
+        showToast("この部屋の Codex 継続記憶をリセットしました");
+      } catch (err) {
+        showToast(`リセットエラー: ${err.message}`);
+      }
+    });
+
+    $("joinNeonBtn").addEventListener("click", async () => {
+      try {
+        const roomName = state.roomData?.room?.name || "案件A";
+        const modelId = state.pendingNeonModel || state.bridge?.neon_model || DEFAULT_NEON_MODEL;
+        await api("POST", "/api/bridge/join-neon", { room_id: state.currentRoomId, room_name: roomName, model: modelId });
+        showToast(`${formatNeonShort(modelId)} での参加を要求しました`);
+        await refreshAll(true);
+      } catch (err) {
+        showToast(`参加要求エラー: ${err.message}`);
+      }
+    });
+    $("attachConvBtn").addEventListener("click", async () => {
+      const convId = $("attachConvInput").value.trim();
+      if (!convId) return;
+      try {
+        await api("POST", "/api/bridge/join-neon", { room_id: state.currentRoomId, conversation_id: convId });
+        $("attachConvInput").value = "";
+        showToast("会話IDを紐付けました");
+        await refreshAll(true);
+      } catch (err) {
+        showToast(`紐付けエラー: ${err.message}`);
+      }
+    });
+
+    $("modeLiveBtn").addEventListener("click", () => { state.mode = "live"; renderSidebar(); renderSettingsModal(); });
+    $("modeMockBtn").addEventListener("click", () => { state.mode = "mock"; renderSidebar(); renderSettingsModal(); });
+    $("simQuotaBtn").addEventListener("click", async () => {
+      await api("POST", `/api/rooms/${state.currentRoomId}/simulate-quota-error`, {});
+      showToast("模擬枠不足エラーにより停止しました");
+      await refreshAll(true);
+    });
+
+    autoResizeTextarea();
+    refreshAll(true);
+    setInterval(() => refreshAll(false), 1200);
+  </script>
+</body>
+</html>
